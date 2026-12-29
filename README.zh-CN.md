@@ -83,15 +83,17 @@ npx wrangler deploy
 one serve --addr 127.0.0.1:8080 --data ./data --token "$ONE_TOKEN"
 ```
 
-或使用 Docker（基于 `alpine:3.21`，静态二进制无 CGO）：
+或使用 Docker（基于 `alpine:3.21`，多架构静态二进制无 CGO）：
 
 ```bash
-docker build -t mrasong/one:latest .
 docker run -d --name one \
   -p 8080:8080 \
   -v $(pwd)/data:/data \
   -e ONE_TOKEN="your-secret-token" \
-  mrasong/one:latest
+  ghcr.io/mrasong/one:latest
+
+# 或本地构建
+docker build -t mrasong/one:latest .
 ```
 
 ## License

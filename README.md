@@ -83,15 +83,17 @@ Run directly (auto-creates the SQLite database on first start):
 one serve --addr 127.0.0.1:8080 --data ./data --token "$ONE_TOKEN"
 ```
 
-Or run with Docker (`alpine:3.21`, static binary with no CGO):
+Or run with Docker (`alpine:3.21`, static multi-arch binary with no CGO):
 
 ```bash
-docker build -t mrasong/one:latest .
 docker run -d --name one \
   -p 8080:8080 \
   -v $(pwd)/data:/data \
   -e ONE_TOKEN="your-secret-token" \
-  mrasong/one:latest
+  ghcr.io/mrasong/one:latest
+
+# Or build locally
+docker build -t mrasong/one:latest .
 ```
 
 ## License
