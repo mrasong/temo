@@ -2,6 +2,7 @@
   "name": "one-worker",
   "private": true,
   "version": "0.1.0",
+  "type": "module",
   "scripts": {
     "build": "cf build",
     "dev": "cf dev",
