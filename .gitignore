@@ -6,6 +6,6 @@ data/
 *.db-wal
 worker/node_modules/
 worker/.cloudflare/
-.env.secrets
-worker/.env.secrets
+.env
+.env.*
 .DS_Store
