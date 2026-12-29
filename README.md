@@ -67,16 +67,21 @@ You can also override settings via `ONE_ENDPOINT` / `ONE_TOKEN` / `ONE_DEFAULT_T
 
 ## Deploy to Cloudflare Workers (Free Tier)
 
+Uses Cloudflare's official [`cf`](https://developers.cloudflare.com/cf/) CLI with typed [cloudflare.config.ts](./worker/cloudflare.config.ts):
+
 ```bash
 cd worker
 npm install
-npx wrangler d1 create one-db                                  # put the returned database_id in worker/wrangler.toml
-npx wrangler d1 execute one-db --remote --file=../sql/schema.sql
-npx wrangler secret put ONE_TOKEN                              # set your admin token
-npx wrangler deploy
+cf auth login
+cf d1 create --name one-db                                     # put the returned UUID in worker/cloudflare.config.ts
+cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # initialize schema
+
+# Store your admin token in a local secrets file (gitignored)
+echo 'ONE_TOKEN=your-secret-token' > .env.secrets
+cf deploy --secrets-file .env.secrets
 ```
 
-`worker/wrangler.toml` includes a free Cron Trigger running every 6 hours to purge expired pages, with observability logs and traces enabled.
+`worker/cloudflare.config.ts` includes a free Cron Trigger running every 6 hours to purge expired pages, with observability logs and traces enabled.
 
 ## Self-Hosted Go Server
 

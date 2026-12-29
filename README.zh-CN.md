@@ -67,16 +67,21 @@ default_ttl = "30d"
 
 ## 部署 Cloudflare Worker（Free Tier）
 
+使用 Cloudflare 官方推荐的 [`cf`](https://developers.cloudflare.com/cf/) CLI 和类型化配置 [cloudflare.config.ts](./worker/cloudflare.config.ts)：
+
 ```bash
 cd worker
 npm install
-npx wrangler d1 create one-db                                  # 将返回的 database_id 填入 worker/wrangler.toml
-npx wrangler d1 execute one-db --remote --file=../sql/schema.sql
-npx wrangler secret put ONE_TOKEN                              # 设置管理 Token
-npx wrangler deploy
+cf auth login
+cf d1 create --name one-db                                     # 将返回的 UUID 填入 worker/cloudflare.config.ts
+cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # 初始化表结构
+
+# 将管理 Token 写入本地 secrets 文件（已在 .gitignore 中忽略）
+echo 'ONE_TOKEN=your-secret-token' > .env.secrets
+cf deploy --secrets-file .env.secrets
 ```
 
-`worker/wrangler.toml` 已配置每 6 小时执行一次的免费 Cron Trigger 自动清理过期页面，并启用了 observability 日志与 traces。
+`worker/cloudflare.config.ts` 已配置每 6 小时执行一次的免费 Cron Trigger 自动清理过期页面，并启用了 observability 日志与 traces。
 
 ## 自建 Go Server
 
