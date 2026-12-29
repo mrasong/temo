@@ -1,0 +1,9 @@
+bin/
+/one
+data/
+*.db
+*.db-shm
+*.db-wal
+worker/node_modules/
+worker/.wrangler/
+.DS_Store

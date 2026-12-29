@@ -1,0 +1,23 @@
+name = "one"
+main = "src/index.ts"
+compatibility_date = "2026-12-29"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[vars]
+DEFAULT_TTL = "7d"
+MAX_TTL = "30d"
+
+# 部署前先执行 `wrangler d1 create one-db`，把返回的 database_id 填到下面
+[[d1_databases]]
+binding = "DB"
+database_name = "one-db"
+database_id = "YOUR_D1_DATABASE_ID"
+
+# 每 6 小时自动物理清理过期页面（使用 1 个免费 Cron Trigger）
+[triggers]
+crons = ["0 */6 * * *"]
