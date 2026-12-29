@@ -73,12 +73,12 @@ Uses Cloudflare's official [`cf`](https://developers.cloudflare.com/cf/) CLI wit
 cd worker
 npm install
 cf auth login
-cf d1 create --name one-db                                     # put the returned UUID in worker/cloudflare.config.ts
+cf d1 create --name one-db                                     # copy the returned UUID
 cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # initialize schema
 
 # Store your admin token in a local secrets file (gitignored)
 echo 'ONE_TOKEN=your-secret-token' > .env.secrets
-cf deploy --secrets-file .env.secrets
+ONE_D1_DATABASE_ID=<database-id> cf deploy --secrets-file .env.secrets
 ```
 
 `worker/cloudflare.config.ts` includes a free Cron Trigger running every 6 hours to purge expired pages, with observability logs and traces enabled.

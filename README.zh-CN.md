@@ -73,12 +73,12 @@ default_ttl = "30d"
 cd worker
 npm install
 cf auth login
-cf d1 create --name one-db                                     # 将返回的 UUID 填入 worker/cloudflare.config.ts
+cf d1 create --name one-db                                     # 复制返回的 UUID
 cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # 初始化表结构
 
 # 将管理 Token 写入本地 secrets 文件（已在 .gitignore 中忽略）
 echo 'ONE_TOKEN=your-secret-token' > .env.secrets
-cf deploy --secrets-file .env.secrets
+ONE_D1_DATABASE_ID=<database-id> cf deploy --secrets-file .env.secrets
 ```
 
 `worker/cloudflare.config.ts` 已配置每 6 小时执行一次的免费 Cron Trigger 自动清理过期页面，并启用了 observability 日志与 traces。

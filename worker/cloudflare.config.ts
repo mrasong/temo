@@ -1,5 +1,9 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 
+const d1DatabaseId =
+	(globalThis as { process?: { env?: Record<string, string | undefined> } })
+		.process?.env?.ONE_D1_DATABASE_ID ?? "YOUR_D1_DATABASE_ID";
+
 export default defineConfig({
 	worker: {
 		name: "one",
@@ -21,7 +25,7 @@ export default defineConfig({
 			MAX_TTL: bindings.text("30d"),
 			DB: bindings.d1({
 				name: "one-db",
-				id: "YOUR_D1_DATABASE_ID",
+				id: d1DatabaseId,
 			}),
 		},
 	},
