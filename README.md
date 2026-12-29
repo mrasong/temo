@@ -17,7 +17,10 @@ A minimal CLI and server for publishing temporary single-page HTML and Markdown 
 ## Quick Start (CLI)
 
 ```bash
-# Install
+# Install via Homebrew
+brew install mrasong/tap/one
+
+# Or via Go
 go install github.com/mrasong/one/cmd/one@latest
 
 # Or build from source

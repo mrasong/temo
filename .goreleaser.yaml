@@ -1,0 +1,50 @@
+version: 2
+
+project_name: one
+
+builds:
+  - id: one
+    main: ./cmd/one
+    binary: one
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/mrasong/one/internal/cli.Version={{.Version}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+
+brews:
+  - name: one
+    repository:
+      owner: mrasong
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    homepage: https://github.com/mrasong/one
+    description: Minimal CLI and server for temporary HTML and Markdown pages with true deletion
+    license: MIT
+    install: |
+      bin.install "one"
+    test: |
+      system "#{bin}/one", "--version"

@@ -17,7 +17,10 @@
 ## 快速使用（CLI）
 
 ```bash
-# 安装
+# 通过 Homebrew 安装
+brew install mrasong/tap/one
+
+# 或通过 Go 安装
 go install github.com/mrasong/one/cmd/one@latest
 
 # 或从源码构建
