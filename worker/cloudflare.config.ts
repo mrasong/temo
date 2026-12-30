@@ -2,11 +2,11 @@ import { bindings, defineConfig, triggers } from "cf/config";
 
 const d1DatabaseId =
 	(globalThis as { process?: { env?: Record<string, string | undefined> } })
-		.process?.env?.ONE_D1_DATABASE_ID ?? "YOUR_D1_DATABASE_ID";
+		.process?.env?.TEMO_D1_DATABASE_ID ?? "YOUR_D1_DATABASE_ID";
 
 export default defineConfig({
 	worker: {
-		name: "one",
+		name: "temo",
 		compatibilityDate: "2026-12-29",
 		entrypoint: "src/index.ts",
 		observability: {
@@ -24,7 +24,7 @@ export default defineConfig({
 			DEFAULT_TTL: bindings.text("7d"),
 			MAX_TTL: bindings.text("30d"),
 			DB: bindings.d1({
-				name: "one-db",
+				name: "temo-db",
 				id: d1DatabaseId,
 			}),
 		},

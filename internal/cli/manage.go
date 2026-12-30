@@ -2,13 +2,14 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/mrasong/one/internal/client"
-	"github.com/mrasong/one/internal/protocol"
+	"github.com/mrasong/temo/internal/client"
+	"github.com/mrasong/temo/internal/protocol"
 )
 
 func newListCmd(g *globalOpts) *cobra.Command {
@@ -38,6 +39,8 @@ func newListCmd(g *globalOpts) *cobra.Command {
 				views := "-"
 				if pg.MaxViews > 0 {
 					views = fmt.Sprintf("%d/%d", pg.Views, pg.MaxViews)
+				} else if pg.Views > 0 {
+					views = strconv.FormatInt(pg.Views, 10)
 				}
 				rem := time.Unix(pg.ExpiresAt, 0).Sub(now)
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s/%s\n",

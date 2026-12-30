@@ -12,8 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mrasong/one/internal/protocol"
-	"github.com/mrasong/one/internal/server"
+	"github.com/mrasong/temo/internal/protocol"
+	"github.com/mrasong/temo/internal/server"
 )
 
 func newServeCmd() *cobra.Command {
@@ -33,10 +33,10 @@ func newServeCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if token == "" {
-				token = os.Getenv("ONE_TOKEN")
+				token = os.Getenv("TEMO_TOKEN")
 			}
 			if token == "" {
-				return fmt.Errorf("missing server token: pass --token or set ONE_TOKEN")
+				return fmt.Errorf("missing server token: pass --token or set TEMO_TOKEN")
 			}
 
 			defaultTTL := protocol.ParseTTL(defaultTTLStr, protocol.DefaultTTL)
@@ -69,7 +69,7 @@ func newServeCmd() *cobra.Command {
 				ReadHeaderTimeout: 10 * time.Second,
 			}
 
-			logger.Info("one server listening",
+			logger.Info("temo server listening",
 				"addr", addr,
 				"data", dataDir,
 				"default_ttl", defaultTTL.String(),
@@ -96,8 +96,8 @@ func newServeCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "listen address")
-	cmd.Flags().StringVar(&dataDir, "data", "./data", "directory for SQLite database (one.db)")
-	cmd.Flags().StringVar(&token, "token", "", "bearer token for management API (or ONE_TOKEN env)")
+	cmd.Flags().StringVar(&dataDir, "data", "./data", "directory for SQLite database (temo.db)")
+	cmd.Flags().StringVar(&token, "token", "", "bearer token for management API (or TEMO_TOKEN env)")
 	cmd.Flags().StringVar(&defaultTTLStr, "default-ttl", "7d", "default TTL when not specified by client")
 	cmd.Flags().StringVar(&maxTTLStr, "max-ttl", "30d", "maximum allowed TTL")
 	cmd.Flags().StringVar(&cleanupInterval, "cleanup-interval", "1h", "background cleanup interval for expired pages")

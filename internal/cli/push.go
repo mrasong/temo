@@ -11,9 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mrasong/one/internal/client"
-	"github.com/mrasong/one/internal/protocol"
-	"github.com/mrasong/one/internal/render"
+	"github.com/mrasong/temo/internal/client"
+	"github.com/mrasong/temo/internal/protocol"
+	"github.com/mrasong/temo/internal/render"
 )
 
 type pushOpts struct {
@@ -152,7 +152,7 @@ func prepareContent(input []byte, filename string, asMD, asHTML bool) (string, [
 	if format == protocol.FormatHTML {
 		return format, input, nil
 	}
-	fallbackTitle := "one"
+	fallbackTitle := "temo"
 	if filename != "" {
 		base := filepath.Base(filename)
 		fallbackTitle = strings.TrimSuffix(base, filepath.Ext(base))

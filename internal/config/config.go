@@ -10,7 +10,7 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// FileConfig represents ~/.config/one/config.toml.
+// FileConfig represents ~/.config/temo/config.toml.
 type FileConfig struct {
 	Default  string             `toml:"default"`
 	Profiles map[string]Profile `toml:"profiles"`
@@ -30,19 +30,19 @@ type Overrides struct {
 	Token    string
 }
 
-// Path returns the config file location honoring ONE_CONFIG and XDG_CONFIG_HOME.
+// Path returns the config file location honoring TEMO_CONFIG and XDG_CONFIG_HOME.
 func Path() string {
-	if p := strings.TrimSpace(os.Getenv("ONE_CONFIG")); p != "" {
+	if p := strings.TrimSpace(os.Getenv("TEMO_CONFIG")); p != "" {
 		return p
 	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "one", "config.toml")
+		return filepath.Join(xdg, "temo", "config.toml")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".config", "one", "config.toml")
+	return filepath.Join(home, ".config", "temo", "config.toml")
 }
 
 // Load parses the TOML config file if it exists. Missing file returns an empty config without error.
@@ -76,7 +76,7 @@ func Resolve(ov Overrides) (Profile, error) {
 	var p Profile
 	profileName := strings.TrimSpace(ov.Profile)
 	if profileName == "" {
-		profileName = strings.TrimSpace(os.Getenv("ONE_PROFILE"))
+		profileName = strings.TrimSpace(os.Getenv("TEMO_PROFILE"))
 	}
 	if profileName == "" {
 		profileName = strings.TrimSpace(cfg.Default)
@@ -94,13 +94,13 @@ func Resolve(ov Overrides) (Profile, error) {
 	}
 
 	// Environment variables override profile values.
-	if v := strings.TrimSpace(os.Getenv("ONE_ENDPOINT")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TEMO_ENDPOINT")); v != "" {
 		p.Endpoint = v
 	}
-	if v := strings.TrimSpace(os.Getenv("ONE_TOKEN")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TEMO_TOKEN")); v != "" {
 		p.Token = v
 	}
-	if v := strings.TrimSpace(os.Getenv("ONE_DEFAULT_TTL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("TEMO_DEFAULT_TTL")); v != "" {
 		p.DefaultTTL = v
 	}
 
@@ -114,10 +114,10 @@ func Resolve(ov Overrides) (Profile, error) {
 
 	p.Endpoint = strings.TrimRight(p.Endpoint, "/")
 	if p.Endpoint == "" {
-		return Profile{}, fmt.Errorf("missing endpoint: configure %s or pass --endpoint / set ONE_ENDPOINT", Path())
+		return Profile{}, fmt.Errorf("missing endpoint: configure %s or pass --endpoint / set TEMO_ENDPOINT", Path())
 	}
 	if p.Token == "" {
-		return Profile{}, fmt.Errorf("missing token: configure %s or pass --token / set ONE_TOKEN", Path())
+		return Profile{}, fmt.Errorf("missing token: configure %s or pass --token / set TEMO_TOKEN", Path())
 	}
 	return p, nil
 }

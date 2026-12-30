@@ -1,4 +1,4 @@
-module github.com/mrasong/one
+module github.com/mrasong/temo
 
 go 1.24
 

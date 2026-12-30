@@ -83,5 +83,5 @@ func extractTitle(src []byte, fallback string) string {
 	if t := strings.TrimSpace(fallback); t != "" {
 		return t
 	}
-	return "one"
+	return "temo"
 }

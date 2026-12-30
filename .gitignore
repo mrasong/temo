@@ -1,5 +1,5 @@
 bin/
-/one
+/temo
 data/
 *.db
 *.db-shm

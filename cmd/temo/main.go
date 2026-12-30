@@ -1,6 +1,6 @@
 package main
 
-import "github.com/mrasong/one/internal/cli"
+import "github.com/mrasong/temo/internal/cli"
 
 func main() {
 	cli.Execute()

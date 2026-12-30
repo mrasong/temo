@@ -12,22 +12,22 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath \
-    -ldflags="-s -w -X github.com/mrasong/one/internal/cli.Version=${VERSION}" \
-    -o /out/one ./cmd/one
+    -ldflags="-s -w -X github.com/mrasong/temo/internal/cli.Version=${VERSION}" \
+    -o /out/temo ./cmd/temo
 
 # 运行阶段
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \
-    && adduser -D -u 10001 one \
+    && adduser -D -u 10001 temo \
     && mkdir -p /data \
-    && chown one:one /data
+    && chown temo:temo /data
 
-COPY --from=builder /out/one /usr/local/bin/one
+COPY --from=builder /out/temo /usr/local/bin/temo
 
-USER one
+USER temo
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 8080
 
-ENTRYPOINT ["one", "serve"]
+ENTRYPOINT ["temo", "serve"]
 CMD ["--addr", "0.0.0.0:8080", "--data", "/data"]

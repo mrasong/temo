@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"time"
 
-	onesql "github.com/mrasong/one/sql"
+	temosql "github.com/mrasong/temo/sql"
 	_ "modernc.org/sqlite"
 
-	"github.com/mrasong/one/internal/protocol"
+	"github.com/mrasong/temo/internal/protocol"
 )
 
 var (
@@ -42,12 +42,12 @@ type Store struct {
 	db *sql.DB
 }
 
-// OpenStore opens (or creates) <dataDir>/one.db in WAL mode and applies the shared schema.
+// OpenStore opens (or creates) <dataDir>/temo.db in WAL mode and applies the shared schema.
 func OpenStore(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
 	}
-	dbPath := filepath.Join(dataDir, "one.db")
+	dbPath := filepath.Join(dataDir, "temo.db")
 	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -57,7 +57,7 @@ func OpenStore(dataDir string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	if _, err := db.Exec(onesql.Schema); err != nil {
+	if _, err := db.Exec(temosql.Schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize schema: %w", err)
 	}
@@ -166,6 +166,15 @@ func (s *Store) Get(ctx context.Context, id string) (*Page, error) {
 	}
 	p.RawBody = raw
 	return &p, nil
+}
+
+// IncrementViews increments views for a non-burn active page.
+func (s *Store) IncrementViews(ctx context.Context, id string, now int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE pages SET views = views + 1 WHERE id = ? AND expires_at > ?`,
+		id, now,
+	)
+	return err
 }
 
 // IncrementViewsAndMaybeBurn atomically increments views for a burn-after-reading page

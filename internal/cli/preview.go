@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mrasong/one/internal/protocol"
+	"github.com/mrasong/temo/internal/protocol"
 )
 
 func newPreviewCmd() *cobra.Command {

@@ -1,6 +1,6 @@
 export interface Env {
   DB: D1Database;
-  ONE_TOKEN: string;
+  TEMO_TOKEN: string;
   DEFAULT_TTL?: string;
   MAX_TTL?: string;
 }
@@ -28,6 +28,7 @@ const NO_CACHE_HEADERS: Record<string, string> = {
   "X-Robots-Tag": "noindex, nofollow, noarchive",
 };
 
+const DEFAULT_ID_LENGTH = 16;
 const MAX_D1_PAYLOAD_BYTES = 1_900_000;
 
 export default {
@@ -38,7 +39,7 @@ export default {
 
     // 1. 管理接口（全部前置 Bearer 鉴权，未通过 0 次 D1 查询）
     if (path === "/api/pages" || path.startsWith("/api/pages/")) {
-      if (!verifyBearer(request, env.ONE_TOKEN)) {
+      if (!verifyBearer(request, env.TEMO_TOKEN)) {
         return json({ error: "unauthorized" }, 401);
       }
 
@@ -71,7 +72,7 @@ export default {
     }
 
     if (path === "/") {
-      return new Response(method === "HEAD" ? null : "one", {
+      return new Response(method === "HEAD" ? null : "temo", {
         status: 200,
         headers: { "Content-Type": "text/plain; charset=utf-8", ...NO_CACHE_HEADERS },
       });
@@ -119,23 +120,23 @@ async function handleUpsert(request: Request, env: Env, targetId: string | null)
   const maxTTL = parseTTL(env.MAX_TTL ?? "30d", 30 * 86400);
   const defaultTTL = parseTTL(env.DEFAULT_TTL ?? "7d", 7 * 86400);
 
-  const ttlSec = Math.min(parseTTL(request.headers.get("X-One-TTL") ?? "", defaultTTL), maxTTL);
-  const format = request.headers.get("X-One-Format") === "md" ? "md" : "html";
-  const encoding = request.headers.get("X-One-Encoding") === "identity" ? "identity" : "gzip";
-  const maxViews = Math.max(0, parseInt(request.headers.get("X-One-Max-Views") ?? "0", 10) || 0);
-  const sandbox = request.headers.get("X-One-Sandbox") === "1" ? 1 : 0;
-  const origSize = Math.max(0, parseInt(request.headers.get("X-One-Size") ?? "0", 10) || 0);
+  const ttlSec = Math.min(parseTTL(request.headers.get("X-Temo-TTL") ?? "", defaultTTL), maxTTL);
+  const format = request.headers.get("X-Temo-Format") === "md" ? "md" : "html";
+  const encoding = request.headers.get("X-Temo-Encoding") === "identity" ? "identity" : "gzip";
+  const maxViews = Math.max(0, parseInt(request.headers.get("X-Temo-Max-Views") ?? "0", 10) || 0);
+  const sandbox = request.headers.get("X-Temo-Sandbox") === "1" ? 1 : 0;
+  const origSize = Math.max(0, parseInt(request.headers.get("X-Temo-Size") ?? "0", 10) || 0);
 
   let id = targetId;
   if (!id) {
-    const slug = request.headers.get("X-One-Slug")?.trim().toLowerCase();
+    const slug = request.headers.get("X-Temo-Slug")?.trim().toLowerCase();
     if (slug) {
       if (!ID_RE.test(slug)) {
         return json({ error: "invalid slug (3-32 chars, [a-z0-9-])" }, 400);
       }
       id = slug;
     } else {
-      id = randomId(8);
+      id = randomId(DEFAULT_ID_LENGTH);
     }
   }
 
@@ -349,13 +350,18 @@ function parseTTL(input: string, fallback: number): number {
   return sec > 0 ? sec : fallback;
 }
 
-function randomId(len: number): string {
+function randomId(len = DEFAULT_ID_LENGTH): string {
   const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = new Uint8Array(len);
-  crypto.getRandomValues(bytes);
+  const limit = 252; // 256 - (256 % 36), rejection sampling eliminates modulo bias
   let out = "";
-  for (let i = 0; i < len; i++) {
-    out += chars[bytes[i] % chars.length];
+  while (out.length < len) {
+    const bytes = new Uint8Array(len - out.length + 4);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length && out.length < len; i++) {
+      if (bytes[i] < limit) {
+        out += chars[bytes[i] % chars.length];
+      }
+    }
   }
   return out;
 }

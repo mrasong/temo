@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mrasong/one/internal/protocol"
+	"github.com/mrasong/temo/internal/protocol"
 )
 
 // Client talks to either the Cloudflare Worker or the self-hosted Go server.

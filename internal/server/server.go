@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mrasong/one/internal/protocol"
+	"github.com/mrasong/temo/internal/protocol"
 )
 
 const defaultMaxBodyBytes int64 = 50 << 20 // 50 MB
@@ -146,7 +146,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		if method != http.MethodHead {
-			_, _ = io.WriteString(w, "one")
+			_, _ = io.WriteString(w, "temo")
 		}
 		return
 	}
@@ -218,7 +218,7 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 			}
 			id = slug
 		} else {
-			gen, err := randomID(8)
+			gen, err := randomID(protocol.DefaultIDLength)
 			if err != nil {
 				s.logger.Error("generate id failed", "err", err)
 				writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "internal error"})
@@ -415,6 +415,12 @@ func (s *Server) handleGetPage(w http.ResponseWriter, r *http.Request, id string
 	if len(payload) == 0 {
 		writeText(w, http.StatusNotFound, "Not Found")
 		return
+	}
+
+	if row.MaxViews == 0 && r.Method != http.MethodHead && !protocol.BotUARegexp.MatchString(r.Header.Get("User-Agent")) {
+		if err := s.store.IncrementViews(r.Context(), id, now); err != nil {
+			s.logger.Error("increment views failed", "id", id, "err", err)
+		}
 	}
 
 	h := w.Header()

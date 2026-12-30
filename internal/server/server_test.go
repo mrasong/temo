@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mrasong/one/internal/client"
-	"github.com/mrasong/one/internal/protocol"
-	"github.com/mrasong/one/internal/render"
+	"github.com/mrasong/temo/internal/client"
+	"github.com/mrasong/temo/internal/protocol"
+	"github.com/mrasong/temo/internal/render"
 )
 
 const testToken = "test-secret-token"
@@ -75,15 +75,15 @@ func TestAuthAndInvalidPaths(t *testing.T) {
 		t.Fatalf("GET /api/pages with wrong token = %d, want 401", resp.StatusCode)
 	}
 
-	// Root returns "one"
+	// Root returns "temo"
 	resp, err = http.Get(ts.URL + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || string(body) != "one" {
-		t.Fatalf("GET / = %d %q, want 200 \"one\"", resp.StatusCode, string(body))
+	if resp.StatusCode != http.StatusOK || string(body) != "temo" {
+		t.Fatalf("GET / = %d %q, want 200 \"temo\"", resp.StatusCode, string(body))
 	}
 	assertNoCacheHeaders(t, resp)
 
@@ -367,5 +367,100 @@ func TestTTLExpirationAndSlugReuseAndDeleteAll(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != http.StatusNotFound {
 		t.Fatalf("after DeleteAll GET = %d, want 404", resp2.StatusCode)
+	}
+}
+
+func TestDefaultIDLengthAndNormalPageViews(t *testing.T) {
+	_, _, _, cli := newTestEnv(t)
+	ctx := context.Background()
+
+	// Default generated slug uses protocol.DefaultIDLength (16) and matches IDRegexp.
+	created, err := cli.Push(ctx, client.PushOptions{
+		Format:  protocol.FormatHTML,
+		Body:    []byte("<p>hello temo</p>"),
+		RawBody: []byte("<p>hello temo</p>"),
+		TTL:     "1h",
+	})
+	if err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if len(created.ID) != protocol.DefaultIDLength {
+		t.Fatalf("default ID len = %d (%q), want %d", len(created.ID), created.ID, protocol.DefaultIDLength)
+	}
+	if !protocol.IDRegexp.MatchString(created.ID) {
+		t.Fatalf("default ID %q does not match IDRegexp", created.ID)
+	}
+
+	// HEAD and link preview crawlers get 200 (preserving preview cards) and do NOT increment views.
+	headResp, err := http.Head(created.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD normal page = %d, want 200", headResp.StatusCode)
+	}
+	for _, ua := range []string{"MicroMessenger/8.0", "TelegramBot (like TwitterBot)"} {
+		req, _ := http.NewRequest(http.MethodGet, created.URL, nil)
+		req.Header.Set("User-Agent", ua)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("bot UA %q on normal page = %d, want 200", ua, resp.StatusCode)
+		}
+	}
+
+	pages, err := cli.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 1 || pages[0].Views != 0 {
+		t.Fatalf("expected 0 views after HEAD/bot requests, got %+v", pages)
+	}
+
+	// Human GET on /:id and /:id.raw both increment views.
+	for _, target := range []string{created.URL, created.RawURL} {
+		req, _ := http.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", target, resp.StatusCode)
+		}
+	}
+
+	pages, err = cli.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 1 || pages[0].Views != 2 {
+		t.Fatalf("expected 2 views after human GET on page and raw, got %+v", pages)
+	}
+
+	// Existing 8-char slugs remain valid and readable.
+	legacy, err := cli.Push(ctx, client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>legacy 8</p>"),
+		Slug:   "abcd1234",
+		TTL:    "1h",
+	})
+	if err != nil {
+		t.Fatalf("Push 8-char slug: %v", err)
+	}
+	resp, err := http.Get(legacy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET 8-char slug = %d, want 200", resp.StatusCode)
 	}
 }

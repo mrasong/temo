@@ -1,4 +1,4 @@
-package onesql
+package temosql
 
 import _ "embed"
 

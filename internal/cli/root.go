@@ -6,11 +6,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mrasong/one/internal/client"
-	"github.com/mrasong/one/internal/config"
+	"github.com/mrasong/temo/internal/client"
+	"github.com/mrasong/temo/internal/config"
 )
 
-// Version is set at build time via -ldflags "-X github.com/mrasong/one/internal/cli.Version=...".
+// Version is set at build time via -ldflags "-X github.com/mrasong/temo/internal/cli.Version=...".
 var Version = "dev"
 
 type globalOpts struct {
@@ -19,7 +19,7 @@ type globalOpts struct {
 	token    string
 }
 
-// Execute runs the root `one` command.
+// Execute runs the root `temo` command.
 func Execute() {
 	if err := newRootCmd().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -32,9 +32,9 @@ func newRootCmd() *cobra.Command {
 	var p pushOpts
 
 	root := &cobra.Command{
-		Use:           "one [file]",
+		Use:           "temo [file]",
 		Short:         "Publish temporary HTML and Markdown pages with true deletion",
-		Long:          "one publishes temporary HTML and Markdown pages to Cloudflare Workers + D1 (free tier) or a self-hosted Go server (`one serve`).",
+		Long:          "temo publishes temporary HTML and Markdown pages to Cloudflare Workers + D1 (free tier) or a self-hosted Go server (`temo serve`).",
 		Version:       Version,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,

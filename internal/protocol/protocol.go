@@ -9,13 +9,13 @@ import (
 )
 
 const (
-	HeaderTTL      = "X-One-TTL"
-	HeaderFormat   = "X-One-Format"
-	HeaderEncoding = "X-One-Encoding"
-	HeaderMaxViews = "X-One-Max-Views"
-	HeaderSandbox  = "X-One-Sandbox"
-	HeaderSize     = "X-One-Size"
-	HeaderSlug     = "X-One-Slug"
+	HeaderTTL      = "X-Temo-TTL"
+	HeaderFormat   = "X-Temo-Format"
+	HeaderEncoding = "X-Temo-Encoding"
+	HeaderMaxViews = "X-Temo-Max-Views"
+	HeaderSandbox  = "X-Temo-Sandbox"
+	HeaderSize     = "X-Temo-Size"
+	HeaderSlug     = "X-Temo-Slug"
 
 	CacheControlValue = "no-store, no-cache, must-revalidate"
 	RobotsTagValue    = "noindex, nofollow, noarchive"
@@ -28,6 +28,9 @@ const (
 
 	DefaultTTL = 7 * 24 * time.Hour
 	MaxTTL     = 30 * 24 * time.Hour
+
+	// DefaultIDLength is the default length of randomly generated [a-z0-9] slugs (~82.7 bits of entropy).
+	DefaultIDLength = 16
 )
 
 var (
