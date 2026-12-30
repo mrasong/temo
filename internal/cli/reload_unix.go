@@ -28,13 +28,13 @@ func startReloadLoop(ctx context.Context, configPath string, overrides server.Co
 					logger.Error("reload server config failed; keeping previous keyring", "err", err)
 					continue
 				}
-				newKR, err := protocol.NewKeyRing(reloaded.PKs)
+				newKR, err := protocol.NewKeyRing(reloaded.PKs, reloaded.Admins...)
 				if err != nil {
 					logger.Error("reload public keys failed; keeping previous keyring", "err", err)
 					continue
 				}
 				handler.SetKeyRing(newKR)
-				logger.Info("reloaded public keys", "keys", newKR.Len())
+				logger.Info("reloaded public keys", "keys", newKR.Len(), "admins", len(reloaded.Admins))
 			}
 		}
 	}()

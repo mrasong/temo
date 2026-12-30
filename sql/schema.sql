@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS pages (
     id           TEXT PRIMARY KEY,              -- 短 ID 或自定义 slug (3-32 位 [a-z0-9-])
+    owner        TEXT NOT NULL CHECK (owner <> ''), -- 归属人（ClientID 取 "/" 前部分，小写）
     format       TEXT NOT NULL,                 -- 'html' | 'md'
     encoding     TEXT NOT NULL DEFAULT 'gzip',  -- 'gzip' | 'identity'
     body         BLOB NOT NULL,                 -- 渲染后的完整 HTML（默认 gzip 压缩）
@@ -14,3 +15,4 @@ CREATE TABLE IF NOT EXISTS pages (
 
 -- 避免 Cron / 定时清理触发全表扫描，保护 D1 免费读行数配额
 CREATE INDEX IF NOT EXISTS idx_pages_expires_at ON pages(expires_at);
+CREATE INDEX IF NOT EXISTS idx_pages_owner_expires ON pages(owner, expires_at);

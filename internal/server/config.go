@@ -22,6 +22,7 @@ type Config struct {
 	CleanupInterval string            `mapstructure:"cleanup_interval"`
 	MaxBodyBytes    int64             `mapstructure:"max_body_bytes"`
 	PKs             map[string]string `mapstructure:"pks"`
+	Admins          []string          `mapstructure:"admins"`
 }
 
 // ConfigOverrides carries explicitly supplied CLI flag overrides.
@@ -40,6 +41,8 @@ type ConfigOverrides struct {
 	HasMaxBodyBytes bool
 	PublicKeys      string
 	HasPublicKeys   bool
+	Admins          string
+	HasAdmins       bool
 }
 
 // LoadConfig loads server configuration via Viper with precedence:
@@ -90,6 +93,7 @@ func LoadConfig(path string, ov ConfigOverrides) (Config, error) {
 	if cfg.PKs == nil {
 		cfg.PKs = make(map[string]string)
 	}
+	cfg.Admins = protocol.NormalizeAdmins(cfg.Admins...)
 
 	// Environment variable overrides.
 	if val := strings.TrimSpace(os.Getenv("TEMO_ADDR")); val != "" {
@@ -121,6 +125,9 @@ func LoadConfig(path string, ov ConfigOverrides) (Config, error) {
 		}
 		cfg.PKs = parsed
 	}
+	if val := strings.TrimSpace(os.Getenv("TEMO_ADMINS")); val != "" {
+		cfg.Admins = protocol.NormalizeAdmins(val)
+	}
 
 	// Explicit CLI flag overrides win over everything.
 	if ov.HasAddr {
@@ -147,6 +154,9 @@ func LoadConfig(path string, ov ConfigOverrides) (Config, error) {
 			return Config{}, fmt.Errorf("invalid --public-keys: %w", err)
 		}
 		cfg.PKs = parsed
+	}
+	if ov.HasAdmins {
+		cfg.Admins = protocol.NormalizeAdmins(ov.Admins)
 	}
 
 	return cfg, nil

@@ -110,7 +110,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	method := r.Method
 
 	// 1. Management API (validate header, clock skew, and KeyID before reading body).
-	if path == "/api/pages" || strings.HasPrefix(path, "/api/pages/") {
+	if path == "/api/pages" || strings.HasPrefix(path, "/api/pages/") || path == "/api/admin/pages" {
 		vh, err := s.checkAuthHeader(r)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", protocol.AuthScheme)
@@ -143,16 +143,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "unauthorized"})
 			return
 		}
-		clientID := vh.ClientID
+
+		if path == "/api/admin/pages" {
+			if !vh.IsAdmin {
+				writeJSON(w, http.StatusForbidden, protocol.ErrorResponse{Error: "forbidden"})
+				return
+			}
+			switch method {
+			case http.MethodGet:
+				s.handleListAll(w, r)
+			case http.MethodDelete:
+				s.handleDeleteAllEveryone(w, r, vh.ClientID)
+			default:
+				writeJSON(w, http.StatusMethodNotAllowed, protocol.ErrorResponse{Error: "method not allowed"})
+			}
+			return
+		}
 
 		if path == "/api/pages" {
 			switch method {
 			case http.MethodGet:
-				s.handleList(w, r)
+				s.handleListByOwner(w, r, vh.Owner)
 			case http.MethodPost:
-				s.handleUpsert(w, r, "", clientID)
+				s.handleUpsert(w, r, "", rawReqBody, vh)
 			case http.MethodDelete:
-				s.handleDeleteAll(w, r, clientID)
+				s.handleDeleteAllByOwner(w, r, vh)
 			default:
 				writeJSON(w, http.StatusMethodNotAllowed, protocol.ErrorResponse{Error: "method not allowed"})
 			}
@@ -166,9 +181,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch method {
 		case http.MethodPut:
-			s.handleUpsert(w, r, id, clientID)
+			s.handleUpsert(w, r, id, rawReqBody, vh)
 		case http.MethodDelete:
-			s.handleDeleteOne(w, r, id, clientID)
+			s.handleDeleteOne(w, r, id, vh)
 		default:
 			writeJSON(w, http.StatusMethodNotAllowed, protocol.ErrorResponse{Error: "method not allowed"})
 		}
@@ -205,17 +220,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handleGetPage(w, r, id, rawMode)
 }
 
-func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
-	pages, err := s.store.List(r.Context(), time.Now().Unix())
+func (s *Server) handleListByOwner(w http.ResponseWriter, r *http.Request, owner string) {
+	pages, err := s.store.ListByOwner(r.Context(), owner, time.Now().Unix())
 	if err != nil {
-		s.logger.Error("list pages failed", "err", err)
+		s.logger.Error("list pages failed", "owner", owner, "err", err)
 		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "internal error"})
 		return
 	}
 	writeJSON(w, http.StatusOK, protocol.ListResponse{Pages: pages})
 }
 
-func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID string, clientID string) {
+func (s *Server) handleListAll(w http.ResponseWriter, r *http.Request) {
+	pages, err := s.store.ListAll(r.Context(), time.Now().Unix())
+	if err != nil {
+		s.logger.Error("list all pages failed", "err", err)
+		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "internal error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.ListResponse{Pages: pages})
+}
+
+func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID string, rawReqBody []byte, vh *protocol.VerifiedHeader) {
 	now := time.Now().Unix()
 
 	ttl := protocol.ParseTTL(r.Header.Get(protocol.HeaderTTL), s.defaultTTL)
@@ -277,11 +302,6 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 	ct := r.Header.Get("Content-Type")
 	if strings.Contains(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(s.maxBodyBytes); err != nil {
-			var mbe *http.MaxBytesError
-			if errors.As(err, &mbe) {
-				writeJSON(w, http.StatusRequestEntityTooLarge, protocol.ErrorResponse{Error: "payload too large"})
-				return
-			}
 			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: fmt.Sprintf("invalid multipart body: %v", err)})
 			return
 		}
@@ -311,17 +331,7 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 			}
 		}
 	} else {
-		var err error
-		bodyBytes, err = io.ReadAll(r.Body)
-		if err != nil {
-			var mbe *http.MaxBytesError
-			if errors.As(err, &mbe) {
-				writeJSON(w, http.StatusRequestEntityTooLarge, protocol.ErrorResponse{Error: "payload too large"})
-				return
-			}
-			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "read body failed"})
-			return
-		}
+		bodyBytes = rawReqBody
 	}
 
 	if len(bodyBytes) == 0 {
@@ -340,6 +350,7 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 
 	page := Page{
 		ID:        id,
+		Owner:     vh.Owner,
 		Format:    format,
 		Encoding:  encoding,
 		Body:      bodyBytes,
@@ -354,7 +365,11 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 	status := http.StatusCreated
 	if targetID != "" {
 		status = http.StatusOK
-		err := s.store.Update(r.Context(), page)
+		err := s.store.Update(r.Context(), page, vh.Owner, vh.IsAdmin, now)
+		if errors.Is(err, ErrForbidden) {
+			writeJSON(w, http.StatusForbidden, protocol.ErrorResponse{Error: "forbidden"})
+			return
+		}
 		if errors.Is(err, ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, protocol.ErrorResponse{Error: "not found"})
 			return
@@ -387,12 +402,16 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 	if len(rawBytes) > 0 {
 		resp.RawURL = origin + "/" + id + ".raw"
 	}
-	s.logger.Info("page upserted", "client", clientID, "id", id, "format", format, "updated", targetID != "")
+	s.logger.Info("page upserted", "client", vh.ClientID, "id", id, "format", format, "updated", targetID != "")
 	writeJSON(w, status, resp)
 }
 
-func (s *Server) handleDeleteOne(w http.ResponseWriter, r *http.Request, id string, clientID string) {
-	err := s.store.Delete(r.Context(), id)
+func (s *Server) handleDeleteOne(w http.ResponseWriter, r *http.Request, id string, vh *protocol.VerifiedHeader) {
+	err := s.store.Delete(r.Context(), id, vh.Owner, vh.IsAdmin, time.Now().Unix())
+	if errors.Is(err, ErrForbidden) {
+		writeJSON(w, http.StatusForbidden, protocol.ErrorResponse{Error: "forbidden"})
+		return
+	}
 	if errors.Is(err, ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, protocol.ErrorResponse{Error: "not found"})
 		return
@@ -402,11 +421,22 @@ func (s *Server) handleDeleteOne(w http.ResponseWriter, r *http.Request, id stri
 		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "internal error"})
 		return
 	}
-	s.logger.Info("page deleted", "client", clientID, "id", id)
+	s.logger.Info("page deleted", "client", vh.ClientID, "id", id)
 	writeJSON(w, http.StatusOK, protocol.DeleteResponse{Deleted: id})
 }
 
-func (s *Server) handleDeleteAll(w http.ResponseWriter, r *http.Request, clientID string) {
+func (s *Server) handleDeleteAllByOwner(w http.ResponseWriter, r *http.Request, vh *protocol.VerifiedHeader) {
+	count, err := s.store.DeleteAllByOwner(r.Context(), vh.Owner)
+	if err != nil {
+		s.logger.Error("delete owner pages failed", "owner", vh.Owner, "err", err)
+		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "internal error"})
+		return
+	}
+	s.logger.Info("owner pages deleted", "client", vh.ClientID, "owner", vh.Owner, "count", count)
+	writeJSON(w, http.StatusOK, protocol.DeleteAllResponse{DeletedCount: count})
+}
+
+func (s *Server) handleDeleteAllEveryone(w http.ResponseWriter, r *http.Request, clientID string) {
 	count, err := s.store.DeleteAll(r.Context())
 	if err != nil {
 		s.logger.Error("delete all pages failed", "err", err)
@@ -431,7 +461,7 @@ func (s *Server) handleGetPage(w http.ResponseWriter, r *http.Request, id string
 	}
 
 	if row.ExpiresAt >= 0 && row.ExpiresAt <= now {
-		_ = s.store.Delete(r.Context(), id)
+		_ = s.store.DeleteExpiredByID(r.Context(), id, now)
 		writeText(w, http.StatusNotFound, "Not Found")
 		return
 	}

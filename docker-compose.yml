@@ -2,7 +2,7 @@ services:
   temo:
     image: ghcr.io/mrasong/temo:latest
     # Or pin a minor release:
-    # image: ghcr.io/mrasong/temo:0.4
+    # image: ghcr.io/mrasong/temo:<tag>
     # Or build locally from this repo:
     # build: .
     container_name: temo

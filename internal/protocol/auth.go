@@ -306,8 +306,58 @@ func ParseAuthHeader(header string) (kid string, ts int64, sig []byte, err error
 	return kid, ts, sig, nil
 }
 
+// OwnerFromClientID extracts the normalized lowercase owner from a ClientID.
+// Accepted formats are "user" or "user/device" with no whitespace. Empty strings,
+// leading/trailing slashes, and multiple slashes are rejected.
+func OwnerFromClientID(clientID string) (string, error) {
+	s := strings.TrimSpace(clientID)
+	if s == "" {
+		return "", errors.New("empty client ID")
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return "", fmt.Errorf("invalid client ID %q: must not contain whitespace", clientID)
+	}
+	user, device, hasSlash := strings.Cut(s, "/")
+	if !hasSlash {
+		return strings.ToLower(s), nil
+	}
+	if user == "" || device == "" || strings.Contains(device, "/") {
+		return "", fmt.Errorf("invalid client ID %q: expected \"user\" or \"user/device\"", clientID)
+	}
+	return strings.ToLower(user), nil
+}
+
+// NormalizeAdmins splits comma-separated entries, trims whitespace, lowercases,
+// skips empties, and deduplicates while preserving order.
+func NormalizeAdmins(entries ...string) []string {
+	if len(entries) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		for _, part := range strings.Split(entry, ",") {
+			item := strings.ToLower(strings.TrimSpace(part))
+			if item == "" {
+				continue
+			}
+			if _, ok := seen[item]; ok {
+				continue
+			}
+			seen[item] = struct{}{}
+			out = append(out, item)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 type keyEntry struct {
 	clientID string
+	owner    string
+	isAdmin  bool
 	pub      ed25519.PublicKey
 }
 
@@ -316,17 +366,30 @@ type KeyRing struct {
 	byKID map[string]keyEntry
 }
 
-// NewKeyRing validates and indexes a ClientID -> PublicKey map.
-// It fails if the map is empty, any client ID or key is invalid, or two client IDs share the same public key.
-func NewKeyRing(pks map[string]string) (*KeyRing, error) {
+// NewKeyRing validates and indexes a ClientID -> PublicKey map with optional admin
+// owners or ClientIDs. It fails if the map is empty, any client ID or key is
+// invalid, or two client IDs share the same public key.
+func NewKeyRing(pks map[string]string, admins ...string) (*KeyRing, error) {
 	if len(pks) == 0 {
 		return nil, errors.New("missing public keys: configure pks in server.yaml or pass --public-keys / set TEMO_PUBLIC_KEYS")
 	}
+	normalizedAdmins := NormalizeAdmins(admins...)
+	adminSet := make(map[string]bool, len(normalizedAdmins))
+	for _, a := range normalizedAdmins {
+		adminSet[a] = true
+	}
+
 	byKID := make(map[string]keyEntry, len(pks))
+	seenIDs := make(map[string]string, len(pks))
 	for clientID, rawKey := range pks {
 		id := strings.TrimSpace(clientID)
-		if id == "" {
-			return nil, errors.New("empty client ID in public keys")
+		owner, err := OwnerFromClientID(id)
+		if err != nil {
+			return nil, fmt.Errorf("invalid public keys config: %w", err)
+		}
+		lowerID := strings.ToLower(id)
+		if prevID, exists := seenIDs[lowerID]; exists {
+			return nil, fmt.Errorf("duplicate client ID %q (conflicts with %q)", id, prevID)
 		}
 		pub, err := ParsePublicKey(rawKey)
 		if err != nil {
@@ -336,7 +399,9 @@ func NewKeyRing(pks map[string]string) (*KeyRing, error) {
 		if prev, exists := byKID[kid]; exists {
 			return nil, fmt.Errorf("duplicate public key (kid=%s) shared by clients %q and %q", kid, prev.clientID, id)
 		}
-		byKID[kid] = keyEntry{clientID: id, pub: pub}
+		isAdmin := adminSet[lowerID] || adminSet[owner]
+		seenIDs[lowerID] = id
+		byKID[kid] = keyEntry{clientID: id, owner: owner, isAdmin: isAdmin, pub: pub}
 	}
 	return &KeyRing{byKID: byKID}, nil
 }
@@ -354,6 +419,8 @@ func (kr *KeyRing) Len() int {
 // Call VerifyBody after reading the request body to verify the signature.
 type VerifiedHeader struct {
 	ClientID string
+	Owner    string
+	IsAdmin  bool
 	pub      ed25519.PublicKey
 	ts       int64
 	sig      []byte
@@ -391,20 +458,10 @@ func (kr *KeyRing) CheckHeader(authHeader string, now time.Time) (*VerifiedHeade
 	}
 	return &VerifiedHeader{
 		ClientID: entry.clientID,
+		Owner:    entry.owner,
+		IsAdmin:  entry.isAdmin,
 		pub:      entry.pub,
 		ts:       ts,
 		sig:      sig,
 	}, nil
-}
-
-// VerifyRequest authenticates an HTTP request and returns the matched ClientID.
-func (kr *KeyRing) VerifyRequest(authHeader, method, path string, body []byte, now time.Time) (string, error) {
-	vh, err := kr.CheckHeader(authHeader, now)
-	if err != nil {
-		return "", err
-	}
-	if err := vh.VerifyBody(method, path, body); err != nil {
-		return "", err
-	}
-	return vh.ClientID, nil
 }

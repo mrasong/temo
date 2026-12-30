@@ -22,6 +22,7 @@ func newServeCmd() *cobra.Command {
 		addr            string
 		dataDir         string
 		publicKeys      string
+		admins          string
 		defaultTTLStr   string
 		maxTTLStr       string
 		cleanupInterval string
@@ -49,6 +50,8 @@ func newServeCmd() *cobra.Command {
 				HasMaxBodyBytes: flags.Changed("max-body-bytes"),
 				PublicKeys:      publicKeys,
 				HasPublicKeys:   flags.Changed("public-keys"),
+				Admins:          admins,
+				HasAdmins:       flags.Changed("admins"),
 			}
 
 			cfg, err := server.LoadConfig(configPath, overrides)
@@ -56,7 +59,7 @@ func newServeCmd() *cobra.Command {
 				return err
 			}
 
-			kr, err := protocol.NewKeyRing(cfg.PKs)
+			kr, err := protocol.NewKeyRing(cfg.PKs, cfg.Admins...)
 			if err != nil {
 				return err
 			}
@@ -102,6 +105,7 @@ func newServeCmd() *cobra.Command {
 				"addr", cfg.Addr,
 				"data", cfg.Data,
 				"keys", kr.Len(),
+				"admins", len(cfg.Admins),
 				"default_ttl", protocol.FormatTTL(defaultTTL),
 				"max_ttl", protocol.FormatTTL(maxTTL),
 			)
@@ -129,6 +133,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:5021", "listen address")
 	cmd.Flags().StringVar(&dataDir, "data", "./data", "directory for SQLite database (temo.db)")
 	cmd.Flags().StringVar(&publicKeys, "public-keys", "", "authorized Ed25519 public keys (JSON map or id:<pubkey>,...; or TEMO_PUBLIC_KEYS env)")
+	cmd.Flags().StringVar(&admins, "admins", "", "comma-separated admin owners or client IDs (or TEMO_ADMINS env)")
 	cmd.Flags().StringVar(&defaultTTLStr, "default-ttl", "3d", "default TTL when not specified by client (e.g. 24h, 3d, never/-1)")
 	cmd.Flags().StringVar(&maxTTLStr, "max-ttl", "30d", "maximum allowed TTL (set never/-1 to allow permanent pages)")
 	cmd.Flags().StringVar(&cleanupInterval, "cleanup-interval", "1h", "background cleanup interval for expired pages")

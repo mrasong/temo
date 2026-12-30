@@ -21,11 +21,14 @@ var (
 	ErrNotFound = errors.New("page not found")
 	// ErrConflict is returned when inserting a duplicate active slug.
 	ErrConflict = errors.New("slug already exists")
+	// ErrForbidden is returned when a non-admin attempts to modify or delete another owner's page.
+	ErrForbidden = errors.New("forbidden")
 )
 
 // Page represents a full row in the pages table.
 type Page struct {
 	ID        string
+	Owner     string
 	Format    string
 	Encoding  string
 	Body      []byte
@@ -83,9 +86,9 @@ func (s *Store) Create(ctx context.Context, p Page) error {
 	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO pages
-		 (id, format, encoding, body, raw_body, size, max_views, views, sandbox, expires_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-		p.ID, p.Format, p.Encoding, p.Body, rawArg, p.Size, p.MaxViews, p.Sandbox, p.ExpiresAt, p.CreatedAt,
+		 (id, owner, format, encoding, body, raw_body, size, max_views, views, sandbox, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+		p.ID, p.Owner, p.Format, p.Encoding, p.Body, rawArg, p.Size, p.MaxViews, p.Sandbox, p.ExpiresAt, p.CreatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -96,19 +99,59 @@ func (s *Store) Create(ctx context.Context, p Page) error {
 	return nil
 }
 
-// Update overwrites an existing page in place and resets its view counter.
-func (s *Store) Update(ctx context.Context, p Page) error {
+// authorizeMutation checks that id exists, is not expired (purging expired rows),
+// and is mutable by actorOwner (or any admin).
+func (s *Store) authorizeMutation(ctx context.Context, id, actorOwner string, isAdmin bool, now int64) error {
+	var existingOwner string
+	var expiresAt int64
+	err := s.db.QueryRowContext(ctx, `SELECT owner, expires_at FROM pages WHERE id = ?`, id).Scan(&existingOwner, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if expiresAt >= 0 && expiresAt <= now {
+		_ = s.DeleteExpiredByID(ctx, id, now)
+		return ErrNotFound
+	}
+	if !isAdmin && existingOwner != actorOwner {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// Update overwrites an existing active page in place and resets its view counter.
+// Expired pages are purged and treated as ErrNotFound. Non-admins may only update
+// their own pages. Admin updates preserve the original owner.
+func (s *Store) Update(ctx context.Context, p Page, actorOwner string, isAdmin bool, now int64) error {
+	if err := s.authorizeMutation(ctx, p.ID, actorOwner, isAdmin, now); err != nil {
+		return err
+	}
+
 	var rawArg any
 	if len(p.RawBody) > 0 {
 		rawArg = p.RawBody
 	}
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE pages
-		 SET format = ?, encoding = ?, body = ?, raw_body = ?, size = ?,
-		     max_views = ?, views = 0, sandbox = ?, expires_at = ?
-		 WHERE id = ?`,
-		p.Format, p.Encoding, p.Body, rawArg, p.Size, p.MaxViews, p.Sandbox, p.ExpiresAt, p.ID,
-	)
+	var res sql.Result
+	var err error
+	if isAdmin {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE pages
+			 SET format = ?, encoding = ?, body = ?, raw_body = ?, size = ?,
+			     max_views = ?, views = 0, sandbox = ?, expires_at = ?
+			 WHERE id = ? AND (expires_at < 0 OR expires_at > ?)`,
+			p.Format, p.Encoding, p.Body, rawArg, p.Size, p.MaxViews, p.Sandbox, p.ExpiresAt, p.ID, now,
+		)
+	} else {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE pages
+			 SET format = ?, encoding = ?, body = ?, raw_body = ?, size = ?,
+			     max_views = ?, views = 0, sandbox = ?, expires_at = ?
+			 WHERE id = ? AND owner = ? AND (expires_at < 0 OR expires_at > ?)`,
+			p.Format, p.Encoding, p.Body, rawArg, p.Size, p.MaxViews, p.Sandbox, p.ExpiresAt, p.ID, actorOwner, now,
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -122,14 +165,14 @@ func (s *Store) Update(ctx context.Context, p Page) error {
 	return nil
 }
 
-// List returns metadata for all non-expired pages, newest first.
-func (s *Store) List(ctx context.Context, now int64) ([]protocol.PageMeta, error) {
+// ListByOwner returns metadata for all non-expired pages owned by owner, newest first.
+func (s *Store) ListByOwner(ctx context.Context, owner string, now int64) ([]protocol.PageMeta, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, format, size, max_views, views, sandbox, expires_at, created_at
 		 FROM pages
-		 WHERE expires_at < 0 OR expires_at > ?
+		 WHERE owner = ? AND (expires_at < 0 OR expires_at > ?)
 		 ORDER BY created_at DESC`,
-		now,
+		owner, now,
 	)
 	if err != nil {
 		return nil, err
@@ -147,16 +190,41 @@ func (s *Store) List(ctx context.Context, now int64) ([]protocol.PageMeta, error
 	return pages, rows.Err()
 }
 
+// ListAll returns metadata (including owner) for all non-expired pages across all owners, newest first.
+func (s *Store) ListAll(ctx context.Context, now int64) ([]protocol.PageMeta, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, owner, format, size, max_views, views, sandbox, expires_at, created_at
+		 FROM pages
+		 WHERE expires_at < 0 OR expires_at > ?
+		 ORDER BY created_at DESC`,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	pages := make([]protocol.PageMeta, 0)
+	for rows.Next() {
+		var m protocol.PageMeta
+		if err := rows.Scan(&m.ID, &m.Owner, &m.Format, &m.Size, &m.MaxViews, &m.Views, &m.Sandbox, &m.ExpiresAt, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		pages = append(pages, m)
+	}
+	return pages, rows.Err()
+}
+
 // Get fetches a page by primary key.
 func (s *Store) Get(ctx context.Context, id string) (*Page, error) {
 	var p Page
 	var raw []byte
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, format, encoding, body, raw_body, size, max_views, views, sandbox, expires_at, created_at
+		`SELECT id, owner, format, encoding, body, raw_body, size, max_views, views, sandbox, expires_at, created_at
 		 FROM pages WHERE id = ?`,
 		id,
 	).Scan(
-		&p.ID, &p.Format, &p.Encoding, &p.Body, &raw,
+		&p.ID, &p.Owner, &p.Format, &p.Encoding, &p.Body, &raw,
 		&p.Size, &p.MaxViews, &p.Views, &p.Sandbox, &p.ExpiresAt, &p.CreatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -201,9 +269,20 @@ func (s *Store) IncrementViewsAndMaybeBurn(ctx context.Context, id string, now i
 	return nil
 }
 
-// Delete removes a single page by ID.
-func (s *Store) Delete(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE id = ?`, id)
+// Delete removes a single active page by ID if owned by actorOwner or if isAdmin is true.
+// Expired pages are purged and treated as ErrNotFound.
+func (s *Store) Delete(ctx context.Context, id string, actorOwner string, isAdmin bool, now int64) error {
+	if err := s.authorizeMutation(ctx, id, actorOwner, isAdmin, now); err != nil {
+		return err
+	}
+
+	var res sql.Result
+	var err error
+	if isAdmin {
+		res, err = s.db.ExecContext(ctx, `DELETE FROM pages WHERE id = ? AND (expires_at < 0 OR expires_at > ?)`, id, now)
+	} else {
+		res, err = s.db.ExecContext(ctx, `DELETE FROM pages WHERE id = ? AND owner = ? AND (expires_at < 0 OR expires_at > ?)`, id, actorOwner, now)
+	}
 	if err != nil {
 		return err
 	}
@@ -217,7 +296,22 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// DeleteAll removes all pages and returns the number of deleted rows.
+// DeleteExpiredByID deletes an expired page by ID (used during public access cleanup).
+func (s *Store) DeleteExpiredByID(ctx context.Context, id string, now int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE id = ? AND expires_at >= 0 AND expires_at <= ?`, id, now)
+	return err
+}
+
+// DeleteAllByOwner removes all pages owned by owner and returns the number of deleted rows.
+func (s *Store) DeleteAllByOwner(ctx context.Context, owner string) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE owner = ?`, owner)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// DeleteAll removes all pages across all owners and returns the number of deleted rows.
 func (s *Store) DeleteAll(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM pages`)
 	if err != nil {

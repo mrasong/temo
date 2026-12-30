@@ -2,10 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mrasong/temo/internal/protocol"
 )
@@ -216,12 +219,12 @@ func TestKeygenInputDerivesPublicKeyAndKeyID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tsk := protocol.FormatPrivateKey(priv)
+	privKey := protocol.FormatPrivateKey(priv)
 	wantPub := protocol.FormatPublicKey(pub)
 	wantKID := protocol.KeyID(pub)
 
 	keyFile := filepath.Join(t.TempDir(), "id.key")
-	if err := os.WriteFile(keyFile, []byte(tsk+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(keyFile, []byte(privKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -230,9 +233,9 @@ func TestKeygenInputDerivesPublicKeyAndKeyID(t *testing.T) {
 		arg   string
 		stdin string
 	}{
-		{name: "inline tsk", arg: tsk},
+		{name: "inline key", arg: privKey},
 		{name: "key file", arg: keyFile},
-		{name: "stdin dash", arg: "-", stdin: tsk + "\n"},
+		{name: "stdin dash", arg: "-", stdin: privKey + "\n"},
 	}
 
 	for _, tc := range cases {
@@ -250,8 +253,8 @@ func TestKeygenInputDerivesPublicKeyAndKeyID(t *testing.T) {
 				t.Fatalf("keygen -i %s failed: %v", tc.name, err)
 			}
 			got := out.String()
-			if !strings.Contains(got, "PrivateKey: "+tsk) {
-				t.Fatalf("output missing expected PrivateKey (%s):\n%s", tsk, got)
+			if !strings.Contains(got, "PrivateKey: "+privKey) {
+				t.Fatalf("output missing expected PrivateKey (%s):\n%s", privKey, got)
 			}
 			if !strings.Contains(got, wantPub) || !strings.Contains(got, wantKID) {
 				t.Fatalf("output missing expected PublicKey/KeyID (%s / %s):\n%s", wantPub, wantKID, got)
@@ -261,8 +264,8 @@ func TestKeygenInputDerivesPublicKeyAndKeyID(t *testing.T) {
 
 	// Mutually exclusive with --from-pem and -o
 	for _, args := range [][]string{
-		{"keygen", "-i", tsk, "--from-pem", keyFile},
-		{"keygen", "-i", tsk, "-o", filepath.Join(t.TempDir(), "out.key")},
+		{"keygen", "-i", privKey, "--from-pem", keyFile},
+		{"keygen", "-i", privKey, "-o", filepath.Join(t.TempDir(), "out.key")},
 		{"keygen", "-i", "not-a-valid-key"},
 		{"keygen", "-i", filepath.Join(t.TempDir(), "missing.key")},
 	} {
@@ -302,5 +305,130 @@ func TestSubcommandsInteractiveWithoutFileReturnNoInputError(t *testing.T) {
 				t.Fatalf("expected error containing %q, got: %v", "no input provided", err)
 			}
 		})
+	}
+}
+
+func TestDeleteAllConfirmation(t *testing.T) {
+	// --everyone without --all fails immediately.
+	cmd0 := newRootCmd()
+	cmd0.SetArgs([]string{"rm", "--everyone"})
+	cmd0.SetOut(&bytes.Buffer{})
+	cmd0.SetErr(&bytes.Buffer{})
+	if err := cmd0.Execute(); err == nil || !strings.Contains(err.Error(), "--everyone requires --all") {
+		t.Fatalf("expected --everyone requires --all error, got %v", err)
+	}
+
+	// Invalid page id fails locally before resolving config or calling server.
+	cmdBadID := newRootCmd()
+	cmdBadID.SetArgs([]string{"rm", "ab"})
+	cmdBadID.SetOut(&bytes.Buffer{})
+	cmdBadID.SetErr(&bytes.Buffer{})
+	if err := cmdBadID.Execute(); err == nil || !strings.Contains(err.Error(), "invalid id") {
+		t.Fatalf("expected invalid id error for rm ab, got %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		args       []string
+		stdin      string
+		wantPrompt string
+	}{
+		{name: "rm all declined with n", args: []string{"rm", "--all"}, stdin: "n\n", wantPrompt: "Delete all of your pages?"},
+		{name: "rm all empty EOF aborts", args: []string{"rm", "--all"}, stdin: "", wantPrompt: "Delete all of your pages?"},
+		{name: "rm everyone rejects short y", args: []string{"rm", "--all", "--everyone"}, stdin: "y\n", wantPrompt: `Type "yes" to confirm`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newRootCmd()
+			var out, errOut bytes.Buffer
+			cmd.SetArgs(tc.args)
+			cmd.SetIn(bytes.NewBufferString(tc.stdin))
+			cmd.SetOut(&out)
+			cmd.SetErr(&errOut)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("expected clean abort, got err: %v", err)
+			}
+			gotErr := errOut.String()
+			if !strings.Contains(gotErr, tc.wantPrompt) || !strings.Contains(gotErr, "aborted") {
+				t.Fatalf("stderr = %q, want prompt %q and \"aborted\"", gotErr, tc.wantPrompt)
+			}
+		})
+	}
+}
+
+func TestListOutputJSONAndColor(t *testing.T) {
+	// Ensure --json flag is wired on `ls`.
+	root := newRootCmd()
+	lsCmd, _, err := root.Find([]string{"ls"})
+	if err != nil || lsCmd.Flags().Lookup("json") == nil {
+		t.Fatalf("expected --json flag on ls subcommand, err=%v", err)
+	}
+
+	now := time.Unix(1700000000, 0)
+	endpoint := "https://t.example.com"
+	pages := []protocol.PageMeta{
+		{ID: "perm-page", Owner: "alice", Format: "md", Size: 2048, MaxViews: 0, Views: 3, ExpiresAt: -1},
+		{ID: "soon", Owner: "bob", Format: "html", Size: 512, MaxViews: 1, Views: 0, ExpiresAt: now.Add(15 * time.Minute).Unix()},
+	}
+
+	// Empty JSON list outputs [] (never null).
+	var emptyJSON bytes.Buffer
+	if err := writeListOutput(&emptyJSON, nil, endpoint, false, true, false, now); err != nil {
+		t.Fatalf("writeListOutput empty json: %v", err)
+	}
+	if strings.TrimSpace(emptyJSON.String()) != "[]" {
+		t.Fatalf("empty json = %q, want []", emptyJSON.String())
+	}
+
+	// JSON output includes owner and full URL.
+	var jsonBuf bytes.Buffer
+	if err := writeListOutput(&jsonBuf, pages, endpoint, true, true, false, now); err != nil {
+		t.Fatalf("writeListOutput json: %v", err)
+	}
+	var decoded []listJSONItem
+	if err := json.Unmarshal(jsonBuf.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode json output: %v\n%s", err, jsonBuf.String())
+	}
+	if len(decoded) != 2 || decoded[0].ID != "perm-page" || decoded[0].Owner != "alice" || decoded[0].URL != endpoint+"/perm-page" {
+		t.Fatalf("unexpected json items: %+v", decoded)
+	}
+	if strings.Contains(jsonBuf.String(), "\x1b[") {
+		t.Fatalf("JSON output must not contain ANSI escapes")
+	}
+
+	// Plain vs colored table: stripping ANSI must yield byte-identical alignment.
+	ansiRe := regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	for _, showOwner := range []bool{false, true} {
+		var plainBuf, colorBuf bytes.Buffer
+		if err := writeListOutput(&plainBuf, pages, endpoint, showOwner, false, false, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeListOutput(&colorBuf, pages, endpoint, showOwner, false, true, now); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(plainBuf.String(), "\x1b[") {
+			t.Fatalf("plain output must not contain ANSI escapes")
+		}
+		if !strings.Contains(colorBuf.String(), "\x1b[") {
+			t.Fatalf("colored output should contain ANSI escapes")
+		}
+		if got := ansiRe.ReplaceAllString(colorBuf.String(), ""); got != plainBuf.String() {
+			t.Fatalf("alignment drift (showOwner=%v):\nstripped:\n%s\nplain:\n%s", showOwner, got, plainBuf.String())
+		}
+	}
+
+	// useColor respects non-TTY buffers, NO_COLOR, and TERM=dumb.
+	if useColor(&bytes.Buffer{}) {
+		t.Fatalf("expected useColor(bytes.Buffer) == false")
+	}
+	t.Setenv("NO_COLOR", "1")
+	if useColor(openDevNull(t)) {
+		t.Fatalf("expected useColor == false when NO_COLOR is set")
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	if useColor(openDevNull(t)) {
+		t.Fatalf("expected useColor == false when TERM=dumb")
 	}
 }

@@ -103,7 +103,7 @@ func TestLoadConfigINI(t *testing.T) {
 
 	dir := t.TempDir()
 	iniPath := filepath.Join(dir, "server.ini")
-	content := "addr = 127.0.0.1:6100\n\n[pks]\nmacbook = " + k + "\n"
+	content := "addr = 127.0.0.1:6100\nadmins = Alice/MacBook, ops\n\n[pks]\nmacbook = " + k + "\n"
 	if err := os.WriteFile(iniPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -114,5 +114,57 @@ func TestLoadConfigINI(t *testing.T) {
 	}
 	if cfg.Addr != "127.0.0.1:6100" || cfg.PKs["macbook"] != k {
 		t.Fatalf("unexpected INI cfg: %+v", cfg)
+	}
+	if len(cfg.Admins) != 2 || cfg.Admins[0] != "alice/macbook" || cfg.Admins[1] != "ops" {
+		t.Fatalf("unexpected INI admins: %+v", cfg.Admins)
+	}
+}
+
+func TestLoadConfigAdminsPrecedence(t *testing.T) {
+	_, pub, _ := protocol.GenerateKeyPair()
+	k := protocol.FormatPublicKey(pub)
+	dir := t.TempDir()
+
+	yamlPath := filepath.Join(dir, "server.yaml")
+	yamlContent := "admins:\n  - Alice/MacBook\n  - ops\npks:\n  alice/macbook: \"" + k + "\"\n"
+	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(yamlPath, ConfigOverrides{})
+	if err != nil {
+		t.Fatalf("LoadConfig(YAML admins): %v", err)
+	}
+	if len(cfg.Admins) != 2 || cfg.Admins[0] != "alice/macbook" || cfg.Admins[1] != "ops" {
+		t.Fatalf("unexpected YAML admins: %+v", cfg.Admins)
+	}
+
+	tomlPath := filepath.Join(dir, "server.toml")
+	tomlContent := "admins = [\"Alice\"]\n\n[pks]\n\"alice/macbook\" = \"" + k + "\"\n"
+	if err := os.WriteFile(tomlPath, []byte(tomlContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tcfg, err := LoadConfig(tomlPath, ConfigOverrides{})
+	if err != nil {
+		t.Fatalf("LoadConfig(TOML admins): %v", err)
+	}
+	if len(tcfg.Admins) != 1 || tcfg.Admins[0] != "alice" {
+		t.Fatalf("unexpected TOML admins: %+v", tcfg.Admins)
+	}
+
+	t.Setenv("TEMO_ADMINS", "bob, charlie/ci")
+	ecfg, err := LoadConfig(yamlPath, ConfigOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ecfg.Admins) != 2 || ecfg.Admins[0] != "bob" || ecfg.Admins[1] != "charlie/ci" {
+		t.Fatalf("expected TEMO_ADMINS override, got %+v", ecfg.Admins)
+	}
+
+	fcfg, err := LoadConfig(yamlPath, ConfigOverrides{Admins: "root/key", HasAdmins: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fcfg.Admins) != 1 || fcfg.Admins[0] != "root/key" {
+		t.Fatalf("expected --admins flag override, got %+v", fcfg.Admins)
 	}
 }

@@ -130,16 +130,28 @@ func (c *Client) upsert(ctx context.Context, method, path string, opts PushOptio
 	return &out, nil
 }
 
-// List fetches metadata for all non-expired pages via GET /api/pages.
-func (c *Client) List(ctx context.Context) ([]protocol.PageMeta, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Endpoint+"/api/pages", nil)
+func (c *Client) doSigned(ctx context.Context, method, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.Endpoint+path, nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c.sign(req, nil)
+	return c.doJSON(req, dst)
+}
 
+// List fetches metadata for the caller's own non-expired pages via GET /api/pages.
+func (c *Client) List(ctx context.Context) ([]protocol.PageMeta, error) {
 	var out protocol.ListResponse
-	if err := c.doJSON(req, &out); err != nil {
+	if err := c.doSigned(ctx, http.MethodGet, "/api/pages", &out); err != nil {
+		return nil, err
+	}
+	return out.Pages, nil
+}
+
+// ListAll fetches metadata (including owner) for all users' non-expired pages via GET /api/admin/pages (admin only).
+func (c *Client) ListAll(ctx context.Context) ([]protocol.PageMeta, error) {
+	var out protocol.ListResponse
+	if err := c.doSigned(ctx, http.MethodGet, "/api/admin/pages", &out); err != nil {
 		return nil, err
 	}
 	return out.Pages, nil
@@ -147,29 +159,26 @@ func (c *Client) List(ctx context.Context) ([]protocol.PageMeta, error) {
 
 // Delete removes a single page via DELETE /api/pages/:id.
 func (c *Client) Delete(ctx context.Context, id string) (*protocol.DeleteResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.Endpoint+"/api/pages/"+id, nil)
-	if err != nil {
-		return nil, err
-	}
-	c.sign(req, nil)
-
 	var out protocol.DeleteResponse
-	if err := c.doJSON(req, &out); err != nil {
+	if err := c.doSigned(ctx, http.MethodDelete, "/api/pages/"+id, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-// DeleteAll removes all pages via DELETE /api/pages.
+// DeleteAll removes all of the caller's own pages via DELETE /api/pages.
 func (c *Client) DeleteAll(ctx context.Context) (*protocol.DeleteAllResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.Endpoint+"/api/pages", nil)
-	if err != nil {
+	var out protocol.DeleteAllResponse
+	if err := c.doSigned(ctx, http.MethodDelete, "/api/pages", &out); err != nil {
 		return nil, err
 	}
-	c.sign(req, nil)
+	return &out, nil
+}
 
+// DeleteAllEveryone removes all pages across all users via DELETE /api/admin/pages (admin only).
+func (c *Client) DeleteAllEveryone(ctx context.Context) (*protocol.DeleteAllResponse, error) {
 	var out protocol.DeleteAllResponse
-	if err := c.doJSON(req, &out); err != nil {
+	if err := c.doSigned(ctx, http.MethodDelete, "/api/admin/pages", &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

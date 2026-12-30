@@ -137,9 +137,10 @@ func FormatBytes(n int64) string {
 	}
 }
 
-// PageMeta is the metadata returned by GET /api/pages.
+// PageMeta is the metadata returned by GET /api/pages and GET /api/admin/pages.
 type PageMeta struct {
 	ID        string `json:"id"`
+	Owner     string `json:"owner,omitempty"`
 	Format    string `json:"format"`
 	Size      int64  `json:"size"`
 	MaxViews  int64  `json:"max_views"`

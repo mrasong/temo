@@ -1,12 +1,14 @@
 export interface Env {
   DB: D1Database;
   TEMO_PUBLIC_KEYS: string;
+  TEMO_ADMINS?: string;
   DEFAULT_TTL?: string;
   MAX_TTL?: string;
 }
 
 interface PageRow {
   id: string;
+  owner: string;
   format: string;
   encoding: string;
   body: ArrayLike<number>;
@@ -21,6 +23,8 @@ interface PageRow {
 
 interface KeyEntry {
   clientID: string;
+  owner: string;
+  isAdmin: boolean;
   key: CryptoKey;
 }
 
@@ -42,7 +46,7 @@ const AUTH_DOMAIN = "temo-v1";
 const MAX_CLOCK_SKEW_SEC = 300;
 const EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-let cachedKeysSpec = "";
+let cachedRingKey = "";
 let cachedKeyRing: Map<string, KeyEntry> | null = null;
 
 export default {
@@ -52,8 +56,8 @@ export default {
     const method = request.method;
 
     // 1. 管理接口（全部前置 TEMO-Ed25519 签名鉴权，未通过 0 次 D1 查询）
-    if (path === "/api/pages" || path.startsWith("/api/pages/")) {
-      const auth = await verifyEd25519(request, env.TEMO_PUBLIC_KEYS);
+    if (path === "/api/pages" || path.startsWith("/api/pages/") || path === "/api/admin/pages") {
+      const auth = await verifyEd25519(request, env.TEMO_PUBLIC_KEYS, env.TEMO_ADMINS);
       if (!auth.ok) {
         if (auth.status === 401) {
           return json({ error: auth.error }, 401, { "WWW-Authenticate": AUTH_SCHEME });
@@ -61,14 +65,27 @@ export default {
         return json({ error: auth.error }, auth.status);
       }
 
+      if (path === "/api/admin/pages") {
+        if (!auth.isAdmin) {
+          return json({ error: "forbidden" }, 403);
+        }
+        if (method === "GET") {
+          return handleListAll(env);
+        }
+        if (method === "DELETE") {
+          return handleDeleteAllEveryone(env);
+        }
+        return json({ error: "method not allowed" }, 405);
+      }
+
       if (path === "/api/pages" && method === "GET") {
-        return handleList(env);
+        return handleListByOwner(env, auth.owner);
       }
       if (path === "/api/pages" && method === "POST") {
-        return handleUpsert(request, env, null);
+        return handleUpsert(request, env, null, auth);
       }
       if (path === "/api/pages" && method === "DELETE") {
-        return handleDeleteAll(env);
+        return handleDeleteAllByOwner(env, auth.owner);
       }
 
       const id = path.slice("/api/pages/".length);
@@ -76,10 +93,10 @@ export default {
         return json({ error: "invalid id" }, 400);
       }
       if (method === "PUT") {
-        return handleUpsert(request, env, id);
+        return handleUpsert(request, env, id, auth);
       }
       if (method === "DELETE") {
-        return handleDeleteOne(env, id);
+        return handleDeleteOne(env, id, auth);
       }
       return json({ error: "method not allowed" }, 405);
     }
@@ -119,10 +136,24 @@ export default {
 
 // ---------------- 管理端处理器 ----------------
 
-async function handleList(env: Env): Promise<Response> {
+async function handleListByOwner(env: Env, owner: string): Promise<Response> {
   const now = Math.floor(Date.now() / 1000);
   const { results } = await env.DB.prepare(
     `SELECT id, format, size, max_views, views, sandbox, expires_at, created_at
+     FROM pages
+     WHERE owner = ? AND (expires_at < 0 OR expires_at > ?)
+     ORDER BY created_at DESC`
+  )
+    .bind(owner, now)
+    .all();
+
+  return json({ pages: results });
+}
+
+async function handleListAll(env: Env): Promise<Response> {
+  const now = Math.floor(Date.now() / 1000);
+  const { results } = await env.DB.prepare(
+    `SELECT id, owner, format, size, max_views, views, sandbox, expires_at, created_at
      FROM pages
      WHERE expires_at < 0 OR expires_at > ?
      ORDER BY created_at DESC`
@@ -133,7 +164,36 @@ async function handleList(env: Env): Promise<Response> {
   return json({ pages: results });
 }
 
-async function handleUpsert(request: Request, env: Env, targetId: string | null): Promise<Response> {
+async function authorizePageMutation(
+  env: Env,
+  id: string,
+  auth: { owner: string; isAdmin: boolean },
+  now: number
+): Promise<Response | null> {
+  const existing = await env.DB.prepare("SELECT owner, expires_at FROM pages WHERE id = ?")
+    .bind(id)
+    .first<{ owner: string; expires_at: number }>();
+  if (!existing) {
+    return json({ error: "not found" }, 404);
+  }
+  if (existing.expires_at >= 0 && existing.expires_at <= now) {
+    await env.DB.prepare("DELETE FROM pages WHERE id = ? AND expires_at >= 0 AND expires_at <= ?")
+      .bind(id, now)
+      .run();
+    return json({ error: "not found" }, 404);
+  }
+  if (!auth.isAdmin && existing.owner !== auth.owner) {
+    return json({ error: "forbidden" }, 403);
+  }
+  return null;
+}
+
+async function handleUpsert(
+  request: Request,
+  env: Env,
+  targetId: string | null,
+  auth: { owner: string; isAdmin: boolean }
+): Promise<Response> {
   const now = Math.floor(Date.now() / 1000);
   const maxTTL = parseTTL(env.MAX_TTL ?? "30d", 30 * 86400);
   let defaultTTL = parseTTL(env.DEFAULT_TTL ?? "3d", 3 * 86400);
@@ -201,15 +261,30 @@ async function handleUpsert(request: Request, env: Env, targetId: string | null)
   const size = origSize || bodyBytes.byteLength;
 
   if (targetId) {
-    // PUT：覆盖更新，物理抹除旧内容并重置浏览计数
-    const res = await env.DB.prepare(
-      `UPDATE pages
-       SET format = ?, encoding = ?, body = ?, raw_body = ?, size = ?,
-           max_views = ?, views = 0, sandbox = ?, expires_at = ?
-       WHERE id = ?`
-    )
-      .bind(format, encoding, bodyBytes, rawBytes, size, maxViews, sandbox, expiresAt, id)
-      .run();
+    // PUT：先校验存活与归属（过期行直接清理返回 404，防止泄露归属或复活过期页）
+    const denied = await authorizePageMutation(env, id, auth, now);
+    if (denied) {
+      return denied;
+    }
+
+    // SQL WHERE 再次带 owner 与存活条件，避免 D1 并发下的 SELECT -> UPDATE TOCTOU 竞态
+    const res = auth.isAdmin
+      ? await env.DB.prepare(
+          `UPDATE pages
+           SET format = ?, encoding = ?, body = ?, raw_body = ?, size = ?,
+               max_views = ?, views = 0, sandbox = ?, expires_at = ?
+           WHERE id = ? AND (expires_at < 0 OR expires_at > ?)`
+        )
+          .bind(format, encoding, bodyBytes, rawBytes, size, maxViews, sandbox, expiresAt, id, now)
+          .run()
+      : await env.DB.prepare(
+          `UPDATE pages
+           SET format = ?, encoding = ?, body = ?, raw_body = ?, size = ?,
+               max_views = ?, views = 0, sandbox = ?, expires_at = ?
+           WHERE id = ? AND owner = ? AND (expires_at < 0 OR expires_at > ?)`
+        )
+          .bind(format, encoding, bodyBytes, rawBytes, size, maxViews, sandbox, expiresAt, id, auth.owner, now)
+          .run();
 
     if (!res.meta.changes) {
       return json({ error: "not found" }, 404);
@@ -221,10 +296,10 @@ async function handleUpsert(request: Request, env: Env, targetId: string | null)
     try {
       await env.DB.prepare(
         `INSERT INTO pages
-         (id, format, encoding, body, raw_body, size, max_views, views, sandbox, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+         (id, owner, format, encoding, body, raw_body, size, max_views, views, sandbox, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
       )
-        .bind(id, format, encoding, bodyBytes, rawBytes, size, maxViews, sandbox, expiresAt, now)
+        .bind(id, auth.owner, format, encoding, bodyBytes, rawBytes, size, maxViews, sandbox, expiresAt, now)
         .run();
     } catch (err) {
       const msg = String(err);
@@ -248,15 +323,38 @@ async function handleUpsert(request: Request, env: Env, targetId: string | null)
   );
 }
 
-async function handleDeleteOne(env: Env, id: string): Promise<Response> {
-  const res = await env.DB.prepare("DELETE FROM pages WHERE id = ?").bind(id).run();
+async function handleDeleteOne(
+  env: Env,
+  id: string,
+  auth: { owner: string; isAdmin: boolean }
+): Promise<Response> {
+  const now = Math.floor(Date.now() / 1000);
+  const denied = await authorizePageMutation(env, id, auth, now);
+  if (denied) {
+    return denied;
+  }
+
+  const res = auth.isAdmin
+    ? await env.DB.prepare("DELETE FROM pages WHERE id = ? AND (expires_at < 0 OR expires_at > ?)")
+        .bind(id, now)
+        .run()
+    : await env.DB.prepare(
+        "DELETE FROM pages WHERE id = ? AND owner = ? AND (expires_at < 0 OR expires_at > ?)"
+      )
+        .bind(id, auth.owner, now)
+        .run();
   if (!res.meta.changes) {
     return json({ error: "not found" }, 404);
   }
   return json({ deleted: id });
 }
 
-async function handleDeleteAll(env: Env): Promise<Response> {
+async function handleDeleteAllByOwner(env: Env, owner: string): Promise<Response> {
+  const res = await env.DB.prepare("DELETE FROM pages WHERE owner = ?").bind(owner).run();
+  return json({ deleted_count: res.meta.changes ?? 0 });
+}
+
+async function handleDeleteAllEveryone(env: Env): Promise<Response> {
   const res = await env.DB.prepare("DELETE FROM pages").run();
   return json({ deleted_count: res.meta.changes ?? 0 });
 }
@@ -279,7 +377,11 @@ async function handleGetPage(
 
   // 已过期：立刻触发物理删除并返回 404（expires_at = -1 表示永不过期）
   if (row.expires_at >= 0 && row.expires_at <= now) {
-    ctx.waitUntil(env.DB.prepare("DELETE FROM pages WHERE id = ?").bind(id).run());
+    ctx.waitUntil(
+      env.DB.prepare("DELETE FROM pages WHERE id = ? AND expires_at >= 0 AND expires_at <= ?")
+        .bind(id, now)
+        .run()
+    );
     return new Response("Not Found", { status: 404, headers: NO_CACHE_HEADERS });
   }
 
@@ -353,10 +455,14 @@ async function handleGetPage(
 // ---------------- TEMO-Ed25519 鉴权 ----------------
 
 type AuthResult =
-  | { ok: true; clientID: string }
+  | { ok: true; clientID: string; owner: string; isAdmin: boolean }
   | { ok: false; status: number; error: string };
 
-async function verifyEd25519(request: Request, publicKeysSpec: string): Promise<AuthResult> {
+async function verifyEd25519(
+  request: Request,
+  publicKeysSpec: string,
+  adminsSpec?: string
+): Promise<AuthResult> {
   if (!publicKeysSpec || !publicKeysSpec.trim()) {
     return { ok: false, status: 401, error: "unauthorized" };
   }
@@ -373,7 +479,7 @@ async function verifyEd25519(request: Request, publicKeysSpec: string): Promise<
 
   let ring: Map<string, KeyEntry>;
   try {
-    ring = await loadKeyRing(publicKeysSpec);
+    ring = await loadKeyRing(publicKeysSpec, adminsSpec ?? "");
   } catch (err) {
     console.error("invalid TEMO_PUBLIC_KEYS configuration", err);
     return { ok: false, status: 500, error: "server auth misconfigured" };
@@ -414,7 +520,7 @@ async function verifyEd25519(request: Request, publicKeysSpec: string): Promise<
     return { ok: false, status: 401, error: "unauthorized" };
   }
 
-  return { ok: true, clientID: entry.clientID };
+  return { ok: true, clientID: entry.clientID, owner: entry.owner, isAdmin: entry.isAdmin };
 }
 
 function parseAuthHeader(header: string): { kid: string; ts: number; sig: Uint8Array } | null {
@@ -467,13 +573,46 @@ function parseAuthHeader(header: string): { kid: string; ts: number; sig: Uint8A
   return { kid, ts, sig };
 }
 
-async function loadKeyRing(spec: string): Promise<Map<string, KeyEntry>> {
-  const trimmed = spec.trim();
-  if (cachedKeyRing && cachedKeysSpec === trimmed) {
+function ownerFromClientID(clientID: string): string {
+  const s = clientID.trim();
+  if (!s) {
+    throw new Error("empty client ID in TEMO_PUBLIC_KEYS");
+  }
+  if (/\s/.test(s)) {
+    throw new Error(`invalid client ID "${clientID}": must not contain whitespace`);
+  }
+  const slashIdx = s.indexOf("/");
+  if (slashIdx < 0) {
+    return s.toLowerCase();
+  }
+  const user = s.slice(0, slashIdx);
+  const device = s.slice(slashIdx + 1);
+  if (!user || !device || device.includes("/")) {
+    throw new Error(`invalid client ID "${clientID}": expected "user" or "user/device"`);
+  }
+  return user.toLowerCase();
+}
+
+function parseAdmins(spec?: string): Set<string> {
+  const out = new Set<string>();
+  if (!spec) return out;
+  for (const part of spec.split(",")) {
+    const item = part.trim().toLowerCase();
+    if (item) out.add(item);
+  }
+  return out;
+}
+
+async function loadKeyRing(spec: string, adminsSpec = ""): Promise<Map<string, KeyEntry>> {
+  const trimmedKeys = spec.trim();
+  const trimmedAdmins = adminsSpec.trim();
+  const cacheKey = `${trimmedKeys}\0${trimmedAdmins}`;
+  if (cachedKeyRing && cachedRingKey === cacheKey) {
     return cachedKeyRing;
   }
 
-  const rawEntries = parsePublicKeysSpec(trimmed);
+  const adminSet = parseAdmins(trimmedAdmins);
+  const rawEntries = parsePublicKeysSpec(trimmedKeys);
   const ring = new Map<string, KeyEntry>();
   const seenIDs = new Set<string>();
 
@@ -481,7 +620,9 @@ async function loadKeyRing(spec: string): Promise<Map<string, KeyEntry>> {
     const pubBytes = parsePublicKeyBytes(entry.rawKey);
     const kid = await computeKeyID(pubBytes);
     const clientID = entry.label || kid;
-    if (seenIDs.has(clientID)) {
+    const lowerID = clientID.toLowerCase();
+    const owner = ownerFromClientID(clientID);
+    if (seenIDs.has(lowerID)) {
       throw new Error(`duplicate client ID ${clientID}`);
     }
     if (ring.has(kid)) {
@@ -495,14 +636,15 @@ async function loadKeyRing(spec: string): Promise<Map<string, KeyEntry>> {
       false,
       ["verify"]
     );
-    seenIDs.add(clientID);
-    ring.set(kid, { clientID, key: cryptoKey });
+    const isAdmin = adminSet.has(lowerID) || adminSet.has(owner);
+    seenIDs.add(lowerID);
+    ring.set(kid, { clientID, owner, isAdmin, key: cryptoKey });
   }
 
   if (ring.size === 0) {
     throw new Error("no valid public keys in TEMO_PUBLIC_KEYS");
   }
-  cachedKeysSpec = trimmed;
+  cachedRingKey = cacheKey;
   cachedKeyRing = ring;
   return ring;
 }
@@ -565,9 +707,12 @@ async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   return hex;
 }
 
-function base64Decode(s: string): Uint8Array | null {
+function base64UrlDecode(s: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(s)) return null;
+  const padLen = (4 - (s.length % 4)) % 4;
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
   try {
-    const bin = atob(s);
+    const bin = atob(b64);
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) {
       out[i] = bin.charCodeAt(i);
@@ -576,13 +721,6 @@ function base64Decode(s: string): Uint8Array | null {
   } catch {
     return null;
   }
-}
-
-function base64UrlDecode(s: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(s)) return null;
-  const padLen = (4 - (s.length % 4)) % 4;
-  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
-  return base64Decode(b64);
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {

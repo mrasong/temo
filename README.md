@@ -14,7 +14,7 @@ English | [简体中文](./README.zh-CN.md)
   - Random slugs default to 16 lowercase alphanumeric characters (`[a-z0-9]`, ~82.7 bits of entropy) with unbiased random sampling; custom `--slug` supports 3–32 characters.
   - Burn-after-reading (`--burn` / `--max-views`) uses atomic SQLite increments and synchronously runs `DELETE` when the limit is reached, while filtering common chat link-preview crawlers (WeChat, Telegram, Slack, Discord, etc.) so links aren't burned before a human opens them.
   - For normal pages (`max_views = 0`), the **self-hosted Go server** counts human `GET` views on both `/:id` and `/:id.raw` (ignoring `HEAD` and preview crawlers), while the **Cloudflare Worker** keeps normal pages read-only (0 D1 writes) to preserve the free write quota.
-  - Management endpoints use **`Authorization: TEMO-Ed25519`** multi-public-key request signing (`kid`, `ts` ±300s anti-replay window, SHA-256 body hash). Servers store only public keys (zero secrets on the server, 0 DB/D1 queries on auth), and keys can be revoked per device/CI.
+  - Management endpoints use **`Authorization: TEMO-Ed25519`** multi-public-key request signing (`kid`, `ts` ±300s anti-replay window, SHA-256 body hash). Servers store only public keys (zero secrets on the server, 0 DB/D1 queries on auth), isolate pages per `owner` (`user` or `user/device` ClientIDs), and support optional server-side `admins` grants (per device or whole user).
 
 ## Installation
 
@@ -67,10 +67,13 @@ cat report.md | temo --md -t 1h
 echo "<h1>hello</h1>" | temo --html
 
 # Manage & preview
-temo ls                             # list active pages, remaining TTL, and views
+temo ls                             # list your own active pages (ANSI color in TTY; respects NO_COLOR)
+temo ls -a                          # list all users' active pages with OWNER (admin only)
+temo ls --json                      # output as JSON for scripting (jq / fzf)
 temo update my-demo demo-v2.html    # overwrite in place (purges old content)
 temo rm my-demo                     # delete immediately
-temo rm --all                       # wipe all pages
+temo rm --all                       # wipe all of your own pages (prompts; -y to skip)
+temo rm --all --everyone            # wipe pages for all users (admin only; type "yes" or -y)
 temo preview note.md                # preview locally with identical rendering
 ```
 
@@ -109,10 +112,11 @@ cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # initialize sche
 
 # Public keys are not secret; pass TEMO_PUBLIC_KEYS directly or reuse server.yaml via TEMO_SERVER_CONFIG
 TEMO_D1_DATABASE_ID=<database-id> \
-TEMO_PUBLIC_KEYS='{"macbook":"<pubkey1>","github-ci":"<pubkey2>"}' \
+TEMO_PUBLIC_KEYS='{"alice/macbook":"<pubkey1>","alice/ci":"<pubkey2>","bob":"<pubkey3>"}' \
+TEMO_ADMINS='alice/macbook' \
 cf deploy
 
-# Or sync public keys directly from your self-hosted server.yaml (only pks is read locally)
+# Or sync pks (and optional admins) directly from your self-hosted server.yaml (only parsed locally)
 TEMO_D1_DATABASE_ID=<database-id> TEMO_SERVER_CONFIG=../server.yaml cf deploy
 
 # Optional: allow permanent pages (-t never / -1) and bind a custom domain
@@ -140,11 +144,16 @@ cleanup_interval: "1h"
 max_body_bytes: 0
 
 pks:
-  macbook: "<pubkey1>"
-  github-ci: "<pubkey2>"
+  alice/macbook: "<pubkey1>"
+  alice/ci: "<pubkey2>"
+  bob: "<pubkey3>"
+
+# Optional: grant admin access to specific client IDs or whole owners (case-insensitive)
+admins:
+  - "alice/macbook"
 ```
 
-Clients only need their `private_key` (the server automatically indexes `pks` by each key's derived `KeyID`). Send `SIGHUP` (`kill -HUP <pid>`) to hot-reload `pks` from `server.yaml` with zero downtime.
+ClientIDs support `"user"` or `"user/device"` — devices under the same user share pages by `owner`, while other users get `403 Forbidden` when accessing or modifying pages they don't own. Clients only need their `private_key` (the server automatically indexes `pks` and `admins` in memory). Send `SIGHUP` (`kill -HUP <pid>`) to hot-reload `pks` and `admins` from `server.yaml` with zero downtime.
 
 ### Direct Binary
 

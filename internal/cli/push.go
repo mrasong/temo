@@ -42,27 +42,27 @@ func bindPushFlags(cmd *cobra.Command, p *pushOpts, includeSlug bool) {
 	cmd.Flags().BoolVar(&p.noCopy, "no-copy", false, "do not copy the resulting URL to clipboard")
 }
 
-func runPush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts) error {
+func preparePush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts, allowSlug bool) (*client.Client, client.PushOptions, error) {
 	if p.asMD && p.asHTML {
-		return fmt.Errorf("cannot specify both --md and --html")
+		return nil, client.PushOptions{}, fmt.Errorf("cannot specify both --md and --html")
 	}
 
 	input, filename, err := readInput(args, cmd.InOrStdin())
 	if err != nil {
-		return err
+		return nil, client.PushOptions{}, err
 	}
 	if len(input) == 0 {
-		return fmt.Errorf("input is empty")
+		return nil, client.PushOptions{}, fmt.Errorf("input is empty")
 	}
 
 	format, body, err := prepareContent(input, filename, p.asMD, p.asHTML)
 	if err != nil {
-		return err
+		return nil, client.PushOptions{}, err
 	}
 
 	c, prof, err := resolveClient(g)
 	if err != nil {
-		return err
+		return nil, client.PushOptions{}, err
 	}
 
 	ttl := p.ttl
@@ -80,32 +80,44 @@ func runPush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts) erro
 		Body:     body,
 		TTL:      ttl,
 		MaxViews: maxViews,
-		Slug:     p.slug,
 		Sandbox:  p.sandbox,
+	}
+	if allowSlug {
+		opts.Slug = p.slug
 	}
 	if !p.noRaw {
 		opts.RawBody = input
 	}
+	return c, opts, nil
+}
 
-	resp, err := c.Push(cmd.Context(), opts)
-	if err != nil {
-		return err
-	}
-
+func finishPushOutput(cmd *cobra.Command, resp *protocol.UpsertResponse, noCopy bool) {
 	fmt.Fprintln(cmd.OutOrStdout(), resp.URL)
 	if resp.RawURL != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "raw: %s\n", resp.RawURL)
 	}
-	if !p.noCopy {
+	if !noCopy {
 		if err := copyToClipboard(resp.URL); err == nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), "copied to clipboard")
 		}
 	}
+}
+
+func runPush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts) error {
+	c, opts, err := preparePush(cmd, args, g, p, true)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Push(cmd.Context(), opts)
+	if err != nil {
+		return err
+	}
+	finishPushOutput(cmd, resp, p.noCopy)
 	return nil
 }
 
-func isStdinInteractive(r io.Reader) bool {
-	f, ok := r.(*os.File)
+func isTerminal(v any) bool {
+	f, ok := v.(*os.File)
 	if !ok {
 		return false
 	}
@@ -114,6 +126,10 @@ func isStdinInteractive(r io.Reader) bool {
 		return false
 	}
 	return (stat.Mode() & os.ModeCharDevice) != 0
+}
+
+func isStdinInteractive(r io.Reader) bool {
+	return isTerminal(r)
 }
 
 func readInput(args []string, stdin io.Reader) ([]byte, string, error) {

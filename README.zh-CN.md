@@ -14,7 +14,7 @@
   - 默认随机 slug 为 16 位小写字母数字（`[a-z0-9]`，约 82.7 bit 熵）并采用无偏随机采样；自定义 `--slug` 支持 3–32 位。
   - 阅后即焚（`--burn` / `--max-views`）采用 SQLite 原子递增并在达标时同步 `DELETE`，同时拦截常见聊天软件预览爬虫（微信 / Telegram / Slack / Discord 等）避免误烧。
   - 普通页面（`max_views = 0`）：**自建 Go Server** 会统计 `/:id` 和 `/:id.raw` 的人工 `GET` 访问次数（过滤 `HEAD` 与预览爬虫）；**Cloudflare Worker** 保持纯读（0 次 D1 写入）以节省免费写配额。
-  - 管理接口采用 **`Authorization: TEMO-Ed25519`** 多公钥请求签名认证（含 `kid`、`ts` ±300s 防重放窗口与请求体 SHA-256 哈希）。服务端只存公钥（零私钥存储、鉴权 0 次 DB / D1 查询），支持按设备 / CI 独立吊销。
+  - 管理接口采用 **`Authorization: TEMO-Ed25519`** 多公钥请求签名认证（含 `kid`、`ts` ±300s 防重放窗口与请求体 SHA-256 哈希）。服务端只存公钥（零私钥存储、鉴权 0 次 DB / D1 查询），支持按 `owner`（`user` 或 `user/device` ClientID）多租户隔离与可选服务端 `admins` 授权（可按单设备或整用户授予）。
 
 ## 安装
 
@@ -67,10 +67,13 @@ cat report.md | temo --md -t 1h
 echo "<h1>hello</h1>" | temo --html
 
 # 管理与预览
-temo ls                             # 列出存活页面、剩余 TTL 与访问次数
+temo ls                             # 列出当前用户的存活页面（TTY 下自动着色，遵循 NO_COLOR）
+temo ls -a                          # 列出所有用户的存活页面及归属 OWNER（仅管理员）
+temo ls --json                      # 输出 JSON 便于搭配 jq / fzf / 脚本使用
 temo update my-demo demo-v2.html    # 原链接覆盖更新，旧内容物理抹除
 temo rm my-demo                     # 立即彻底删除
-temo rm --all                       # 一键清空全部
+temo rm --all                       # 清空当前用户自己的全部页面（默认交互确认，-y 跳过）
+temo rm --all --everyone            # 清空所有用户的全部页面（仅管理员，需输入 yes 或传 -y）
 temo preview note.md                # 本地临时预览（与线上渲染效果一致）
 ```
 
@@ -109,10 +112,11 @@ cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # 初始化表结
 
 # 公钥非机密，直接通过 TEMO_PUBLIC_KEYS 传入（支持 JSON 对象或逗号分隔的 label:<pubkey>）
 TEMO_D1_DATABASE_ID=<database-id> \
-TEMO_PUBLIC_KEYS='{"macbook":"<pubkey1>","github-ci":"<pubkey2>"}' \
+TEMO_PUBLIC_KEYS='{"alice/macbook":"<pubkey1>","alice/ci":"<pubkey2>","bob":"<pubkey3>"}' \
+TEMO_ADMINS='alice/macbook' \
 cf deploy
 
-# 或直接从本地 server.yaml 读取 pks 字段注入（仅在本地解析，不上传配置文件本身）
+# 或直接从本地 server.yaml 读取 pks 与可选 admins 字段注入（仅在本地解析，不上传配置文件本身）
 TEMO_D1_DATABASE_ID=<database-id> TEMO_SERVER_CONFIG=../server.yaml cf deploy
 
 # 可选：开启永久页面（-t never / -1）并绑定自定义域名
@@ -140,11 +144,16 @@ cleanup_interval: "1h"
 max_body_bytes: 0
 
 pks:
-  macbook: "<pubkey1>"
-  github-ci: "<pubkey2>"
+  alice/macbook: "<pubkey1>"
+  alice/ci: "<pubkey2>"
+  bob: "<pubkey3>"
+
+# 可选：授予管理员权限（支持指定单设备 clientID 或整用户 owner，不区分大小写）
+admins:
+  - "alice/macbook"
 ```
 
-客户端只需配置自己的 `private_key`（服务端启动时会自动按公钥派生的 `KeyID` 建立内存索引）。修改 `server.yaml` 后发送 `SIGHUP`（`kill -HUP <pid>`）即可零停机热重载公钥列表。
+ClientID 支持 `"user"` 或 `"user/device"` 格式——同一用户下的多个设备共享 `owner` 页面空间，非管理员越权修改或删除他人页面会返回 `403 Forbidden`。客户端只需配置自己的 `private_key`（服务端启动时自动在内存中索引 `pks` 与 `admins`）。修改 `server.yaml` 后发送 `SIGHUP`（`kill -HUP <pid>`）即可零停机热重载公钥与管理员列表。
 
 ### 直接运行
 

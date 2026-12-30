@@ -6,7 +6,15 @@ cleanup_interval: "1h"
 max_body_bytes: 0   # 0 = 50MB default
 
 # ClientID -> PublicKey (43-char base64url from `temo keygen`)
+# Format: "user" or "user/device" (devices under the same user share pages by owner).
 # Note: when using docker-compose.yml, keep addr port in sync with ports/healthcheck.
 pks:
-  macbook: "replace_with_43_char_public_key"
-  github-ci: "replace_with_another_43_char_public_key"
+  alice/macbook: "replace_with_43_char_public_key"
+  alice/ci: "replace_with_another_43_char_public_key"
+  bob: "replace_with_third_43_char_public_key"
+
+# Optional: admin owners or specific client IDs (case-insensitive).
+# Leave empty so all users stay strictly isolated.
+# admins:
+#   - "alice/macbook"   # grant admin to one device only
+#   - "ops"             # grant admin to all devices under owner "ops"

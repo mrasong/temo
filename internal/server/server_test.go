@@ -195,12 +195,12 @@ func TestMultiKeyAuthAndRevocation(t *testing.T) {
 
 	priv1, pub1, _ := protocol.GenerateKeyPair()
 	priv2, pub2, _ := protocol.GenerateKeyPair()
-	tpk1 := protocol.FormatPublicKey(pub1)
-	tpk2 := protocol.FormatPublicKey(pub2)
+	pub1Str := protocol.FormatPublicKey(pub1)
+	pub2Str := protocol.FormatPublicKey(pub2)
 
 	krBoth, err := protocol.NewKeyRing(map[string]string{
-		"macbook":   tpk1,
-		"github-ci": tpk2,
+		"macbook":   pub1Str,
+		"github-ci": pub2Str,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +221,7 @@ func TestMultiKeyAuthAndRevocation(t *testing.T) {
 	}
 
 	// Revoke github-ci by rebuilding KeyRing with only macbook
-	krOnly1, err := protocol.NewKeyRing(map[string]string{"macbook": tpk1})
+	krOnly1, err := protocol.NewKeyRing(map[string]string{"macbook": pub1Str})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,6 +455,7 @@ func TestTTLExpirationAndSlugReuseAndDeleteAll(t *testing.T) {
 	// Insert an already-expired page with slug "old-page".
 	err := store.Create(ctx, Page{
 		ID:        "old-page",
+		Owner:     "macbook",
 		Format:    protocol.FormatHTML,
 		Encoding:  protocol.EncodingIdentity,
 		Body:      []byte("<p>stale</p>"),
@@ -689,6 +690,7 @@ func TestInfiniteTTLAndMaxTTLGuardrail(t *testing.T) {
 	// Insert a zero-value ExpiresAt: 0 page to prove fail-safe expiration.
 	if err := store.Create(ctx, Page{
 		ID:        "zero-expire",
+		Owner:     "admin",
 		Format:    protocol.FormatHTML,
 		Encoding:  protocol.EncodingIdentity,
 		Body:      []byte("<p>zero</p>"),
@@ -749,5 +751,273 @@ func TestInfiniteTTLAndMaxTTLGuardrail(t *testing.T) {
 	r2.Body.Close()
 	if r2.StatusCode != http.StatusNotFound {
 		t.Fatalf("second GET burn+never = %d, want 404", r2.StatusCode)
+	}
+}
+
+func TestMultiUserIsolationAndAdmins(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	aliceMBPriv, aliceMBPub, _ := protocol.GenerateKeyPair()
+	aliceCIPriv, aliceCIPub, _ := protocol.GenerateKeyPair()
+	aliceMB2Priv, aliceMB2Pub, _ := protocol.GenerateKeyPair()
+	bobPriv, bobPub, _ := protocol.GenerateKeyPair()
+
+	pks := map[string]string{
+		"alice/macbook":   protocol.FormatPublicKey(aliceMBPub),
+		"alice/ci":        protocol.FormatPublicKey(aliceCIPub),
+		"alice/macbook-2": protocol.FormatPublicKey(aliceMB2Pub),
+		"bob":             protocol.FormatPublicKey(bobPub),
+	}
+	// Grant admin ONLY to the specific device alice/macbook.
+	kr, err := protocol.NewKeyRing(pks, "alice/macbook")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := New(store, Options{KeyRing: kr, DefaultTTL: time.Hour, MaxTTL: 24 * time.Hour})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	aliceMB := client.New(ts.URL, aliceMBPriv)
+	aliceCI := client.New(ts.URL, aliceCIPriv)
+	aliceMB2 := client.New(ts.URL, aliceMB2Priv)
+	bob := client.New(ts.URL, bobPriv)
+	ctx := context.Background()
+
+	// Alice pushes a page from macbook; CI and rotated macbook-2 share owner="alice".
+	aPage, err := aliceMB.Push(ctx, client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>alice v1</p>"),
+		Slug:   "shared-slug",
+		TTL:    "1h",
+	})
+	if err != nil {
+		t.Fatalf("aliceMB.Push: %v", err)
+	}
+
+	ciList, err := aliceCI.List(ctx)
+	if err != nil {
+		t.Fatalf("aliceCI.List: %v", err)
+	}
+	if len(ciList) != 1 || ciList[0].ID != "shared-slug" {
+		t.Fatalf("aliceCI should see alice/macbook page, got %+v", ciList)
+	}
+
+	// Key rotation device alice/macbook-2 can update Alice's page.
+	if _, err := aliceMB2.Update(ctx, "shared-slug", client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>alice v2</p>"),
+		TTL:    "1h",
+	}); err != nil {
+		t.Fatalf("aliceMB2.Update: %v", err)
+	}
+
+	// Bob pushes his own page.
+	if _, err := bob.Push(ctx, client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>bob v1</p>"),
+		Slug:   "bob-page",
+		TTL:    "1h",
+	}); err != nil {
+		t.Fatalf("bob.Push: %v", err)
+	}
+
+	// Bob sees only his own page.
+	bobList, err := bob.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bobList) != 1 || bobList[0].ID != "bob-page" {
+		t.Fatalf("bob.List expected only bob-page, got %+v", bobList)
+	}
+
+	// Custom slug collision with Alice's active page returns 409.
+	if _, err := bob.Push(ctx, client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>hijack</p>"),
+		Slug:   "shared-slug",
+	}); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("expected 409 on slug collision, got %v", err)
+	}
+
+	// Bob gets 403 on Alice's page and on admin endpoints.
+	if _, err := bob.Update(ctx, "shared-slug", client.PushOptions{Format: protocol.FormatHTML, Body: []byte("<p>x</p>")}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 bob.Update(alice), got %v", err)
+	}
+	if _, err := bob.Delete(ctx, "shared-slug"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 bob.Delete(alice), got %v", err)
+	}
+	if _, err := bob.ListAll(ctx); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 bob.ListAll, got %v", err)
+	}
+	if _, err := bob.DeleteAllEveryone(ctx); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 bob.DeleteAllEveryone, got %v", err)
+	}
+
+	// Non-admin device alice/ci also gets 403 on admin endpoints and Bob's page.
+	if _, err := aliceCI.ListAll(ctx); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 aliceCI.ListAll, got %v", err)
+	}
+	if _, err := aliceCI.DeleteAllEveryone(ctx); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 aliceCI.DeleteAllEveryone, got %v", err)
+	}
+	if _, err := aliceCI.Update(ctx, "bob-page", client.PushOptions{Format: protocol.FormatHTML, Body: []byte("<p>x</p>")}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 aliceCI.Update(bob-page), got %v", err)
+	}
+	if _, err := aliceCI.Delete(ctx, "bob-page"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("expected 403 aliceCI.Delete(bob-page), got %v", err)
+	}
+
+	// Admin alice/macbook can ListAll and see owner for both pages.
+	allPages, err := aliceMB.ListAll(ctx)
+	if err != nil {
+		t.Fatalf("aliceMB.ListAll: %v", err)
+	}
+	if len(allPages) != 2 {
+		t.Fatalf("expected 2 total pages, got %d (%+v)", len(allPages), allPages)
+	}
+	owners := make(map[string]string, len(allPages))
+	for _, pg := range allPages {
+		owners[pg.ID] = pg.Owner
+	}
+	if owners["shared-slug"] != "alice" || owners["bob-page"] != "bob" {
+		t.Fatalf("unexpected owners in ListAll: %+v", owners)
+	}
+
+	// Admin updating Bob's page preserves owner="bob".
+	if _, err := aliceMB.Update(ctx, "bob-page", client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>bob edited by admin</p>"),
+		TTL:    "1h",
+	}); err != nil {
+		t.Fatalf("admin update bob-page failed: %v", err)
+	}
+	updatedBob, err := store.Get(ctx, "bob-page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedBob.Owner != "bob" {
+		t.Fatalf("admin update changed owner to %q, want \"bob\"", updatedBob.Owner)
+	}
+
+	// Public GET /:id works without auth and never leaks owner header or content.
+	pubResp, err := http.Get(aPage.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubBody, _ := io.ReadAll(pubResp.Body)
+	pubResp.Body.Close()
+	if pubResp.StatusCode != http.StatusOK || string(pubBody) != "<p>alice v2</p>" {
+		t.Fatalf("public GET = %d %q", pubResp.StatusCode, string(pubBody))
+	}
+	for k := range pubResp.Header {
+		if strings.Contains(strings.ToLower(k), "owner") {
+			t.Fatalf("public response leaked owner header %q", k)
+		}
+	}
+
+	// Anti-footgun: admin running DeleteAll (DELETE /api/pages) deletes ONLY Alice's pages.
+	delAlice, err := aliceMB.DeleteAll(ctx)
+	if err != nil {
+		t.Fatalf("aliceMB.DeleteAll: %v", err)
+	}
+	if delAlice.DeletedCount != 1 {
+		t.Fatalf("aliceMB.DeleteAll deleted %d, want 1", delAlice.DeletedCount)
+	}
+	bobStill, err := bob.List(ctx)
+	if err != nil || len(bobStill) != 1 || bobStill[0].ID != "bob-page" {
+		t.Fatalf("bob-page should survive aliceMB.DeleteAll, got %+v err=%v", bobStill, err)
+	}
+
+	// Expired slug: PUT/DELETE return 404 (no owner leakage or resurrection),
+	// and Bob can reuse the slug via POST taking owner="bob".
+	if err := store.Create(ctx, Page{
+		ID:        "expired-slug",
+		Owner:     "alice",
+		Format:    protocol.FormatHTML,
+		Encoding:  protocol.EncodingIdentity,
+		Body:      []byte("<p>stale</p>"),
+		Size:      12,
+		ExpiresAt: time.Now().Unix() - 5,
+		CreatedAt: time.Now().Unix() - 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.Update(ctx, "expired-slug", client.PushOptions{Format: protocol.FormatHTML, Body: []byte("<p>x</p>")}); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("expected 404 bob.Update(expired-slug), got %v", err)
+	}
+	// Re-seed for Alice expired PUT check (previous 404 purged it).
+	if err := store.Create(ctx, Page{
+		ID:        "expired-slug",
+		Owner:     "alice",
+		Format:    protocol.FormatHTML,
+		Encoding:  protocol.EncodingIdentity,
+		Body:      []byte("<p>stale</p>"),
+		Size:      12,
+		ExpiresAt: time.Now().Unix() - 5,
+		CreatedAt: time.Now().Unix() - 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aliceMB.Update(ctx, "expired-slug", client.PushOptions{Format: protocol.FormatHTML, Body: []byte("<p>revive</p>")}); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("expected 404 aliceMB.Update(expired-slug), got %v", err)
+	}
+	// Re-seed for Bob expired DELETE check and verify no 403 leakage.
+	if err := store.Create(ctx, Page{
+		ID:        "expired-slug",
+		Owner:     "alice",
+		Format:    protocol.FormatHTML,
+		Encoding:  protocol.EncodingIdentity,
+		Body:      []byte("<p>stale</p>"),
+		Size:      12,
+		ExpiresAt: time.Now().Unix() - 5,
+		CreatedAt: time.Now().Unix() - 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.Delete(ctx, "expired-slug"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("expected 404 bob.Delete(expired-slug), got %v", err)
+	}
+	// Re-seed once more to verify POST reuse takes owner="bob".
+	if err := store.Create(ctx, Page{
+		ID:        "expired-slug",
+		Owner:     "alice",
+		Format:    protocol.FormatHTML,
+		Encoding:  protocol.EncodingIdentity,
+		Body:      []byte("<p>stale</p>"),
+		Size:      12,
+		ExpiresAt: time.Now().Unix() - 5,
+		CreatedAt: time.Now().Unix() - 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bob.Push(ctx, client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>bob took over</p>"),
+		Slug:   "expired-slug",
+		TTL:    "1h",
+	}); err != nil {
+		t.Fatalf("bob reuse expired slug failed: %v", err)
+	}
+	takenOver, err := store.Get(ctx, "expired-slug")
+	if err != nil || takenOver.Owner != "bob" {
+		t.Fatalf("expected takenOver owner=bob, got %+v err=%v", takenOver, err)
+	}
+
+	// DeleteAllEveryone wipes all remaining pages across owners.
+	delAll, err := aliceMB.DeleteAllEveryone(ctx)
+	if err != nil {
+		t.Fatalf("aliceMB.DeleteAllEveryone: %v", err)
+	}
+	if delAll.DeletedCount != 2 {
+		t.Fatalf("DeleteAllEveryone deleted %d, want 2 (bob-page, expired-slug)", delAll.DeletedCount)
+	}
+	rem, err := aliceMB.ListAll(ctx)
+	if err != nil || len(rem) != 0 {
+		t.Fatalf("expected 0 pages after DeleteAllEveryone, got %+v err=%v", rem, err)
 	}
 }
