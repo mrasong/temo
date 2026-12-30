@@ -16,18 +16,35 @@
   - 普通页面（`max_views = 0`）：**自建 Go Server** 会统计 `/:id` 和 `/:id.raw` 的人工 `GET` 访问次数（过滤 `HEAD` 与预览爬虫）；**Cloudflare Worker** 保持纯读（0 次 D1 写入）以节省免费写配额。
   - 管理接口统一使用 `Authorization: Bearer <token>`，避免托管 HTML 中的 XSS 窃取管理权限。
 
-## 快速使用（CLI）
+## 安装
+
+### Homebrew（推荐，macOS / Linux）
 
 ```bash
-# 通过 Homebrew 安装
 brew install mrasong/tap/temo
+```
 
-# 或通过 Go 安装
+### Go
+
+```bash
 go install github.com/mrasong/temo/cmd/temo@latest
+```
 
-# 或从源码构建
-just build
+### 预编译二进制
 
+前往 [GitHub Releases](https://github.com/mrasong/temo/releases) 下载适用于 macOS、Linux 与 Windows（`amd64` / `arm64`）的压缩包。
+
+### 从源码构建
+
+```bash
+git clone https://github.com/mrasong/temo.git
+cd temo
+just build   # 产物位于 ./bin/temo
+```
+
+## 使用方法（CLI）
+
+```bash
 # 推送文件（自动识别 html / md，返回链接并复制到剪贴板）
 temo demo.html
 temo note.md -t 24h                 # 24 小时后自动销毁

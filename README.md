@@ -16,18 +16,35 @@ English | [简体中文](./README.zh-CN.md)
   - For normal pages (`max_views = 0`), the **self-hosted Go server** counts human `GET` views on both `/:id` and `/:id.raw` (ignoring `HEAD` and preview crawlers), while the **Cloudflare Worker** keeps normal pages read-only (0 D1 writes) to preserve the free write quota.
   - Management endpoints require `Authorization: Bearer <token>` (never cookies), preventing XSS inside hosted HTML from stealing admin access.
 
-## Quick Start (CLI)
+## Installation
+
+### Homebrew (recommended, macOS / Linux)
 
 ```bash
-# Install via Homebrew
 brew install mrasong/tap/temo
+```
 
-# Or via Go
+### Go
+
+```bash
 go install github.com/mrasong/temo/cmd/temo@latest
+```
 
-# Or build from source
-just build
+### Prebuilt Binaries
 
+Download archives for macOS, Linux, and Windows (`amd64` / `arm64`) from [GitHub Releases](https://github.com/mrasong/temo/releases).
+
+### From Source
+
+```bash
+git clone https://github.com/mrasong/temo.git
+cd temo
+just build   # outputs ./bin/temo
+```
+
+## Usage (CLI)
+
+```bash
 # Publish files (auto-detects html / md, prints URL and copies to clipboard)
 temo demo.html
 temo note.md -t 24h                 # auto-delete after 24 hours
