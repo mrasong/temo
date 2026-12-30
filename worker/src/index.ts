@@ -248,6 +248,9 @@ async function handleUpsert(
     bodyBytes = new Uint8Array(await request.arrayBuffer());
   }
 
+  if (format === "html") {
+    rawBytes = null;
+  }
   if (bodyBytes.byteLength === 0) {
     return json({ error: "empty body" }, 400);
   }

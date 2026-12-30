@@ -38,7 +38,7 @@ func bindPushFlags(cmd *cobra.Command, p *pushOpts, includeSlug bool) {
 	cmd.Flags().BoolVar(&p.sandbox, "sandbox", false, "add Content-Security-Policy: sandbox header")
 	cmd.Flags().BoolVar(&p.asMD, "md", false, "treat input as Markdown")
 	cmd.Flags().BoolVar(&p.asHTML, "html", false, "treat input as HTML")
-	cmd.Flags().BoolVar(&p.noRaw, "no-raw", false, "do not upload raw source for /:id.raw")
+	cmd.Flags().BoolVar(&p.noRaw, "no-raw", false, "do not upload raw Markdown source for /:id.raw")
 	cmd.Flags().BoolVar(&p.noCopy, "no-copy", false, "do not copy the resulting URL to clipboard")
 }
 
@@ -85,7 +85,7 @@ func preparePush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts, 
 	if allowSlug {
 		opts.Slug = p.slug
 	}
-	if !p.noRaw {
+	if !p.noRaw && format == protocol.FormatMD {
 		opts.RawBody = input
 	}
 	return c, opts, nil

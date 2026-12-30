@@ -7,7 +7,7 @@ English | [简体中文](./README.zh-CN.md)
 ## Architecture Highlights
 
 - **Zero-Cost Guarantee (CF Free Tier)**: Uses only Cloudflare Workers Free and D1 Free (no R2), so overage bills are physically impossible.
-- **Local Pre-rendering & Gzip Passthrough**: Markdown is rendered locally in the Go CLI via `goldmark` into a self-contained light/dark HTML page and uploaded gzip-compressed. Both the Cloudflare Worker and the Go server remain thin SQLite read/write layers.
+- **Local Pre-rendering & Gzip Passthrough**: Markdown is rendered locally in the Go CLI via `goldmark` into a self-contained light/dark HTML page and uploaded gzip-compressed (HTML uploads skip duplicate `raw_body` storage, doubling effective Cloudflare D1 capacity; `/:id.raw` serves original Markdown source). Both the Cloudflare Worker and the Go server remain thin SQLite read/write layers.
 - **Shared Schema & Protocol**: Both backends share [sql/schema.sql](./sql/schema.sql) and expose the exact same REST API.
 - **True Deletion, Long Slugs & Split View Tracking**:
   - Responses always include `Cache-Control: no-store, no-cache, must-revalidate` and `X-Robots-Tag: noindex, nofollow, noarchive`.

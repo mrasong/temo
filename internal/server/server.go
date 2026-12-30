@@ -334,6 +334,9 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 		bodyBytes = rawReqBody
 	}
 
+	if format == protocol.FormatHTML {
+		rawBytes = nil
+	}
 	if len(bodyBytes) == 0 {
 		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "empty body"})
 		return

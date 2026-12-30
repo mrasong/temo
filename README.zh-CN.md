@@ -7,7 +7,7 @@
 ## 架构特点
 
 - **零费用红线（CF Free Tier）**：仅使用 Cloudflare Workers Free + D1 Free，不含 R2，物理上不存在超额账单风险。
-- **Go CLI 本地预渲染 + Gzip 透传**：Markdown 在本地用 `goldmark` 渲染为自适应深浅色的独立 HTML 并 gzip 压缩上传；Cloudflare Worker 和自建 Go Server 都只做轻量 SQLite 读写与响应头控制。
+- **Go CLI 本地预渲染 + Gzip 透传**：Markdown 在本地用 `goldmark` 渲染为自适应深浅色的独立 HTML 并 gzip 压缩上传（HTML 跳过重复的 `raw_body` 存储，Cloudflare D1 端实际容量翻倍；`/:id.raw` 仅保留 Markdown 原始源码）。Cloudflare Worker 和自建 Go Server 都只做轻量 SQLite 读写与响应头控制。
 - **共享表结构与协议**：两端共用 [sql/schema.sql](./sql/schema.sql) 和完全一致的 REST API。
 - **真删除、长 Slug 与分端 Views 策略**：
   - 响应头强制附带 `Cache-Control: no-store, no-cache, must-revalidate` 与 `X-Robots-Tag: noindex, nofollow, noarchive`。

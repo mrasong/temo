@@ -432,3 +432,52 @@ func TestListOutputJSONAndColor(t *testing.T) {
 		t.Fatalf("expected useColor == false when TERM=dumb")
 	}
 }
+
+func TestPreparePushRawBodyByFormat(t *testing.T) {
+	priv, _, err := protocol.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEMO_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
+	t.Setenv("TEMO_ENDPOINT", "https://t.example.com")
+	t.Setenv("TEMO_PRIVATE_KEY", protocol.FormatPrivateKey(priv))
+
+	dir := t.TempDir()
+	htmlFile := filepath.Join(dir, "demo.html")
+	mdFile := filepath.Join(dir, "note.md")
+	if err := os.WriteFile(htmlFile, []byte("<h1>hi</h1>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mdFile, []byte("# hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newRootCmd()
+	var g globalOpts
+	var pHTML pushOpts
+	_, optsHTML, err := preparePush(cmd, []string{htmlFile}, &g, &pHTML, true)
+	if err != nil {
+		t.Fatalf("preparePush(html): %v", err)
+	}
+	if optsHTML.Format != protocol.FormatHTML || len(optsHTML.RawBody) != 0 {
+		t.Fatalf("expected HTML upload to omit RawBody, got format=%s rawLen=%d", optsHTML.Format, len(optsHTML.RawBody))
+	}
+
+	var pMD pushOpts
+	_, optsMD, err := preparePush(cmd, []string{mdFile}, &g, &pMD, true)
+	if err != nil {
+		t.Fatalf("preparePush(md): %v", err)
+	}
+	if optsMD.Format != protocol.FormatMD || string(optsMD.RawBody) != "# hi\n" {
+		t.Fatalf("expected Markdown upload to include RawBody, got format=%s raw=%q", optsMD.Format, string(optsMD.RawBody))
+	}
+
+	pMDNoRaw := pushOpts{noRaw: true}
+	_, optsMDNoRaw, err := preparePush(cmd, []string{mdFile}, &g, &pMDNoRaw, true)
+	if err != nil {
+		t.Fatalf("preparePush(md --no-raw): %v", err)
+	}
+	if optsMDNoRaw.Format != protocol.FormatMD || len(optsMDNoRaw.RawBody) != 0 {
+		t.Fatalf("expected Markdown --no-raw to omit RawBody, got format=%s rawLen=%d", optsMDNoRaw.Format, len(optsMDNoRaw.RawBody))
+	}
+}

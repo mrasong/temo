@@ -514,9 +514,9 @@ func TestDefaultIDLengthAndNormalPageViews(t *testing.T) {
 
 	// Default generated slug uses protocol.DefaultIDLength (16) and matches IDRegexp.
 	created, err := cli.Push(ctx, client.PushOptions{
-		Format:  protocol.FormatHTML,
+		Format:  protocol.FormatMD,
 		Body:    []byte("<p>hello temo</p>"),
-		RawBody: []byte("<p>hello temo</p>"),
+		RawBody: []byte("# hello temo"),
 		TTL:     "1h",
 	})
 	if err != nil {
@@ -581,6 +581,45 @@ func TestDefaultIDLengthAndNormalPageViews(t *testing.T) {
 	}
 	if len(pages) != 1 || pages[0].Views != 2 {
 		t.Fatalf("expected 2 views after human GET on page and raw, got %+v", pages)
+	}
+}
+
+func TestHTMLIgnoresRawBody(t *testing.T) {
+	_, _, ts, cli := newTestEnv(t)
+	ctx := context.Background()
+
+	// Even if a non-CLI client sends multipart raw_body for HTML, server drops it.
+	created, err := cli.Push(ctx, client.PushOptions{
+		Format:  protocol.FormatHTML,
+		Body:    []byte("<h1>only html</h1>"),
+		RawBody: []byte("<h1>only html</h1>"),
+		Slug:    "html-no-raw",
+		TTL:     "1h",
+	})
+	if err != nil {
+		t.Fatalf("Push HTML: %v", err)
+	}
+	if created.RawURL != "" {
+		t.Fatalf("expected empty RawURL for HTML page, got %q", created.RawURL)
+	}
+
+	resp, err := http.Get(created.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "<h1>only html</h1>" {
+		t.Fatalf("GET HTML = %d %q", resp.StatusCode, string(body))
+	}
+
+	rawResp, err := http.Get(ts.URL + "/html-no-raw.raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawResp.Body.Close()
+	if rawResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET HTML .raw = %d, want 404", rawResp.StatusCode)
 	}
 }
 

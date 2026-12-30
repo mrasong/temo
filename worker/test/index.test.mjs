@@ -309,6 +309,53 @@ test("multipart POST clones body safely and serves /:id and /:id.raw", async () 
   assert.equal(await rawResp.text(), "# hello");
 });
 
+test("HTML multipart POST drops raw_body before D1 size check and returns 404 on .raw", async () => {
+  const kp = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const rawPub = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", kp.publicKey));
+  const pub = b64urlEncode(rawPub);
+  const db = createMockDB();
+  const env = { DB: db, TEMO_PUBLIC_KEYS: `macbook:${pub}` };
+  const now = Math.floor(Date.now() / 1000);
+
+  // Combined size (~2.0MB) exceeds MAX_D1_PAYLOAD_BYTES (1.9MB) while staying under MAX_AUTH_BODY_BYTES (2.5MB).
+  const bigHtml = new Uint8Array(1_000_000).fill(65);
+  const form = new FormData();
+  form.append("body", new Blob([bigHtml], { type: "text/html" }), "body.html");
+  form.append("raw_body", new Blob([bigHtml], { type: "text/html" }), "raw.html");
+
+  const tmpReq = new Request("https://t.example.com/api/pages", { method: "POST", body: form });
+  const contentType = tmpReq.headers.get("Content-Type");
+  const wireBytes = new Uint8Array(await tmpReq.arrayBuffer());
+  const auth = await signRequest(kp, "POST", "/api/pages", now, wireBytes);
+
+  const res = await worker.fetch(
+    new Request("https://t.example.com/api/pages", {
+      method: "POST",
+      headers: {
+        Authorization: auth,
+        "Content-Type": contentType,
+        "X-Temo-Encoding": "identity",
+        "X-Temo-Format": "html",
+        "X-Temo-Slug": "big-html",
+      },
+      body: wireBytes,
+    }),
+    env,
+    mockCtx
+  );
+  assert.equal(res.status, 201);
+  const created = await res.json();
+  assert.equal(created.id, "big-html");
+  assert.equal(created.raw_url, undefined);
+  assert.equal(db.rows.get("big-html").raw_body, null);
+
+  const pageResp = await worker.fetch(new Request("https://t.example.com/big-html"), env, mockCtx);
+  assert.equal(pageResp.status, 200);
+
+  const rawResp = await worker.fetch(new Request("https://t.example.com/big-html.raw"), env, mockCtx);
+  assert.equal(rawResp.status, 404);
+});
+
 test("permanent TTL (-1) guardrail and Cron cleanup", async () => {
   const kp = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const rawPub = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", kp.publicKey));
