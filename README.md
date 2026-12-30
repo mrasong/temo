@@ -81,6 +81,9 @@ cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # initialize sche
 # Store your admin token in a local secrets file (gitignored)
 echo 'TEMO_TOKEN=your-secret-token' > .env.secrets
 TEMO_D1_DATABASE_ID=<database-id> cf deploy --secrets-file .env.secrets
+
+# Optional: bind a custom domain in the same Cloudflare account
+TEMO_D1_DATABASE_ID=<database-id> TEMO_DOMAIN=temo.example.com cf deploy --secrets-file .env.secrets
 ```
 
 `worker/cloudflare.config.ts` includes a free Cron Trigger running every 6 hours to purge expired pages, with observability logs and traces enabled.

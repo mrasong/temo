@@ -81,6 +81,9 @@ cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # 初始化表结
 # 将管理 Token 写入本地 secrets 文件（已在 .gitignore 中忽略）
 echo 'TEMO_TOKEN=your-secret-token' > .env.secrets
 TEMO_D1_DATABASE_ID=<database-id> cf deploy --secrets-file .env.secrets
+
+# 可选：绑定同一 Cloudflare 账号下的自定义域名
+TEMO_D1_DATABASE_ID=<database-id> TEMO_DOMAIN=temo.example.com cf deploy --secrets-file .env.secrets
 ```
 
 `worker/cloudflare.config.ts` 已配置每 6 小时执行一次的免费 Cron Trigger 自动清理过期页面，并启用了 observability 日志与 traces。

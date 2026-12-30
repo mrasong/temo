@@ -1,14 +1,15 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 
-const d1DatabaseId =
-	(globalThis as { process?: { env?: Record<string, string | undefined> } })
-		.process?.env?.TEMO_D1_DATABASE_ID ?? "YOUR_D1_DATABASE_ID";
+const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+const d1DatabaseId = env?.TEMO_D1_DATABASE_ID ?? "YOUR_D1_DATABASE_ID";
+const customDomain = env?.TEMO_DOMAIN?.trim();
 
 export default defineConfig({
 	worker: {
 		name: "temo",
 		compatibilityDate: "2026-12-29",
 		entrypoint: "src/index.ts",
+		...(customDomain ? { domains: [customDomain] } : {}),
 		observability: {
 			enabled: true,
 			traces: {
