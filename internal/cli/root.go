@@ -50,7 +50,7 @@ func newRootCmd() *cobra.Command {
 
 	root.PersistentFlags().StringVarP(&g.profile, "profile", "p", "", "backend profile name from config file")
 	root.PersistentFlags().StringVar(&g.endpoint, "endpoint", "", "backend endpoint URL (overrides config/env)")
-	root.PersistentFlags().StringVar(&g.privateKey, "private-key", "", "Ed25519 private key (tsk_...; overrides config/env)")
+	root.PersistentFlags().StringVar(&g.privateKey, "private-key", "", "Ed25519 private key (43-char base64url; overrides config/env)")
 	root.PersistentFlags().StringVar(&g.privateKeyFile, "private-key-file", "", "path to Ed25519 private key file (overrides config/env)")
 
 	bindPushFlags(root, &p, true)

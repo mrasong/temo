@@ -126,11 +126,11 @@ function createMockDB() {
 const mockCtx = { waitUntil() {}, passThroughOnException() {} };
 
 test("Go golden vector verifies identically in Worker Web Crypto", async () => {
-  const tpk = "tpk_A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg";
+  const pub = "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg";
   const header = "TEMO-Ed25519 kid=Vkdap1RjR0wChd9d, ts=1700000000, sig=NjCInKhhiXYJH5jOj0qpIpMi6V_0Ql3TU7QHXG31PWh8yGmmQBF-AV9B1nBtm-ndz8EK4dAp-a641cAVoGBBDw";
 
   // Verify the exact Go golden vector signature directly against raw canonical bytes.
-  const rawPub = b64urlDecode(tpk.slice(4));
+  const rawPub = b64urlDecode(pub);
   const pubKey = await globalThis.crypto.subtle.importKey("raw", rawPub, { name: "Ed25519" }, false, ["verify"]);
   const sig = b64urlDecode(header.split("sig=")[1]);
   const bodyHash = await sha256Hex(new TextEncoder().encode("hello temo"));
@@ -142,8 +142,8 @@ test("Go golden vector verifies identically in Worker Web Crypto", async () => {
 test("TEMO-Ed25519 auth checks, WWW-Authenticate, and lowercase scheme", async () => {
   const kp = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const rawPub = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", kp.publicKey));
-  const tpk = `tpk_${b64urlEncode(rawPub)}`;
-  const env = { DB: createMockDB(), TEMO_PUBLIC_KEYS: JSON.stringify({ macbook: tpk }) };
+  const pub = b64urlEncode(rawPub);
+  const env = { DB: createMockDB(), TEMO_PUBLIC_KEYS: JSON.stringify({ macbook: pub }) };
   const now = Math.floor(Date.now() / 1000);
 
   // Missing header -> 401 + WWW-Authenticate: TEMO-Ed25519
@@ -195,8 +195,8 @@ test("TEMO-Ed25519 auth checks, WWW-Authenticate, and lowercase scheme", async (
 test("multipart POST clones body safely and serves /:id and /:id.raw", async () => {
   const kp = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const rawPub = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", kp.publicKey));
-  const tpk = `tpk_${b64urlEncode(rawPub)}`;
-  const env = { DB: createMockDB(), TEMO_PUBLIC_KEYS: `macbook:${tpk}` };
+  const pub = b64urlEncode(rawPub);
+  const env = { DB: createMockDB(), TEMO_PUBLIC_KEYS: `macbook:${pub}` };
   const now = Math.floor(Date.now() / 1000);
 
   const form = new FormData();
@@ -240,12 +240,12 @@ test("multipart POST clones body safely and serves /:id and /:id.raw", async () 
 test("permanent TTL (-1) guardrail and Cron cleanup", async () => {
   const kp = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const rawPub = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", kp.publicKey));
-  const tpk = `tpk_${b64urlEncode(rawPub)}`;
+  const pub = b64urlEncode(rawPub);
   const now = Math.floor(Date.now() / 1000);
   const db = createMockDB();
 
   // Default MAX_TTL=30d rejects never / -1 with 400.
-  const limitedEnv = { DB: db, TEMO_PUBLIC_KEYS: JSON.stringify({ macbook: tpk }), MAX_TTL: "30d" };
+  const limitedEnv = { DB: db, TEMO_PUBLIC_KEYS: JSON.stringify({ macbook: pub }), MAX_TTL: "30d" };
   const body = new TextEncoder().encode("<p>forever?</p>");
   const rejectAuth = await signRequest(kp, "POST", "/api/pages", now, body);
   const rejectRes = await worker.fetch(
@@ -265,7 +265,7 @@ test("permanent TTL (-1) guardrail and Cron cleanup", async () => {
   assert.match(await rejectRes.text(), /infinite TTL/);
 
   // MAX_TTL=never allows -1 and survives Cron cleanup while expires_at=0 is purged.
-  const unlimitedEnv = { DB: db, TEMO_PUBLIC_KEYS: JSON.stringify({ macbook: tpk }), MAX_TTL: "never" };
+  const unlimitedEnv = { DB: db, TEMO_PUBLIC_KEYS: pub, MAX_TTL: "never" };
   const allowAuth = await signRequest(kp, "POST", "/api/pages", now, body);
   const allowRes = await worker.fetch(
     new Request("https://t.example.com/api/pages", {

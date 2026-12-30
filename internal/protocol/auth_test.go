@@ -22,11 +22,11 @@ func TestGoldenVector(t *testing.T) {
 	tpk := FormatPublicKey(pub)
 	kid := KeyID(pub)
 
-	if !strings.HasPrefix(tsk, PrivateKeyPrefix) || len(tsk) != len(PrivateKeyPrefix)+43 {
-		t.Fatalf("unexpected tsk format: %q", tsk)
+	if len(tsk) != 43 {
+		t.Fatalf("unexpected private key format: len=%d %q", len(tsk), tsk)
 	}
-	if !strings.HasPrefix(tpk, PublicKeyPrefix) || len(tpk) != len(PublicKeyPrefix)+43 {
-		t.Fatalf("unexpected tpk format: %q", tpk)
+	if len(tpk) != 43 {
+		t.Fatalf("unexpected public key format: len=%d %q", len(tpk), tpk)
 	}
 	if len(kid) != 16 {
 		t.Fatalf("unexpected kid length: %d (%q)", len(kid), kid)
@@ -35,7 +35,7 @@ func TestGoldenVector(t *testing.T) {
 	ts := int64(1700000000)
 	body := []byte("hello temo")
 	header := SignRequest(priv, "POST", "/api/pages", ts, body)
-	t.Logf("GOLDEN tpk=%s", tpk)
+	t.Logf("GOLDEN pub=%s", tpk)
 	t.Logf("GOLDEN kid=%s", kid)
 	t.Logf("GOLDEN header=%s", header)
 
@@ -114,12 +114,14 @@ func TestAuthValidationAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected error for duplicate public key")
 	}
 
-	// Wrong prefix rejected
-	if _, err := ParsePublicKey(FormatPrivateKey(priv)); err == nil {
-		t.Fatalf("expected error when passing private key to ParsePublicKey")
-	}
-	if _, err := ParsePrivateKey(tpk); err == nil {
-		t.Fatalf("expected error when passing public key to ParsePrivateKey")
+	// Invalid length, invalid chars, and padded base64 rejected
+	for _, bad := range []string{"short", tpk + "=", "!!!invalid!!!", strings.Repeat("A", 42)} {
+		if _, err := ParsePublicKey(bad); err == nil {
+			t.Errorf("expected ParsePublicKey(%q) to fail", bad)
+		}
+		if _, err := ParsePrivateKey(bad); err == nil {
+			t.Errorf("expected ParsePrivateKey(%q) to fail", bad)
+		}
 	}
 }
 

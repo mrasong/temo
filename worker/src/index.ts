@@ -541,12 +541,12 @@ function parsePublicKeysSpec(spec: string): Array<{ label: string; rawKey: strin
 
 function parsePublicKeyBytes(input: string): Uint8Array {
   const s = input.trim();
-  if (!s.startsWith("tpk_")) {
-    throw new Error("public key must start with tpk_ (convert OpenSSL PEM with `temo keygen --from-pem`)");
+  if (s.startsWith("-----BEGIN ")) {
+    throw new Error("PEM format is not accepted directly; convert with `temo keygen --from-pem`");
   }
-  const raw = base64UrlDecode(s.slice(4));
+  const raw = base64UrlDecode(s);
   if (!raw || raw.byteLength !== 32) {
-    throw new Error("invalid tpk_ public key length");
+    throw new Error("invalid Ed25519 public key (expected 43-char unpadded base64url)");
   }
   return raw;
 }

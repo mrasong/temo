@@ -48,8 +48,9 @@ just build   # outputs ./bin/temo
 # Generate an Ed25519 key pair (use -o to save the private key with 0600 permissions)
 temo keygen
 temo keygen -o ~/.config/temo/temo.key
+temo keygen -i ~/.config/temo/temo.key  # derive PublicKey and KeyID from existing key (or -i <PrivateKey>)
 
-# Optional: convert an OpenSSL Ed25519 PEM key into tsk_... / tpk_...
+# Optional: convert an OpenSSL Ed25519 PEM key into temo's 43-char base64url format
 openssl genpkey -algorithm ED25519 -out temo.pem
 temo keygen --from-pem temo.pem -o ~/.config/temo/temo.key
 
@@ -82,8 +83,8 @@ default = "cf"
 
 [profiles.cf]
 endpoint = "https://temo.example.com"
-private_key = "tsk_..."
-# Or reference a key file containing tsk_...:
+private_key = "<43-char-private-key>"
+# Or reference a key file containing the private key:
 # private_key_file = "~/.config/temo/temo.key"
 default_ttl = "3d"
 
@@ -108,7 +109,7 @@ cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # initialize sche
 
 # Public keys are not secret; pass TEMO_PUBLIC_KEYS directly or reuse server.yaml via TEMO_SERVER_CONFIG
 TEMO_D1_DATABASE_ID=<database-id> \
-TEMO_PUBLIC_KEYS='{"macbook":"tpk_...","github-ci":"tpk_..."}' \
+TEMO_PUBLIC_KEYS='{"macbook":"<pubkey1>","github-ci":"<pubkey2>"}' \
 cf deploy
 
 # Or sync public keys directly from your self-hosted server.yaml (only pks is read locally)
@@ -118,7 +119,7 @@ TEMO_D1_DATABASE_ID=<database-id> TEMO_SERVER_CONFIG=../server.yaml cf deploy
 TEMO_D1_DATABASE_ID=<database-id> \
 TEMO_DOMAIN=temo.example.com \
 TEMO_MAX_TTL=never \
-TEMO_PUBLIC_KEYS='{"macbook":"tpk_..."}' \
+TEMO_PUBLIC_KEYS='{"macbook":"<pubkey1>"}' \
 cf deploy
 ```
 
@@ -139,8 +140,8 @@ cleanup_interval: "1h"
 max_body_bytes: 0
 
 pks:
-  macbook: "tpk_..."
-  github-ci: "tpk_..."
+  macbook: "<pubkey1>"
+  github-ci: "<pubkey2>"
 ```
 
 Clients only need their `private_key` (the server automatically indexes `pks` by each key's derived `KeyID`). Send `SIGHUP` (`kill -HUP <pid>`) to hot-reload `pks` from `server.yaml` with zero downtime.
@@ -150,12 +151,12 @@ Clients only need their `private_key` (the server automatically indexes `pks` by
 ```bash
 temo serve -c ./server.yaml
 # Or pass public keys directly:
-temo serve --addr 127.0.0.1:5021 --data ./data --public-keys "macbook:tpk_..."
+temo serve --addr 127.0.0.1:5021 --data ./data --public-keys "macbook:<pubkey1>"
 ```
 
 ### Docker Compose
 
-Download [docker-compose.yml](./docker-compose.yml) and [server.example.yaml](./server.example.yaml), add your `tpk_...` public keys, and start with zero extra env vars:
+Download [docker-compose.yml](./docker-compose.yml) and [server.example.yaml](./server.example.yaml), add your Ed25519 public keys from `temo keygen`, and start with zero extra env vars:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/mrasong/temo/main/docker-compose.yml
@@ -180,7 +181,7 @@ Or run with Docker (`alpine:3.21`, static multi-arch binary with no CGO):
 docker run -d --name temo \
   -p 5021:5021 \
   -v $(pwd)/data:/data \
-  -e TEMO_PUBLIC_KEYS="macbook:tpk_..." \
+  -e TEMO_PUBLIC_KEYS="macbook:<pubkey1>" \
   ghcr.io/mrasong/temo:latest
 
 # Or build locally

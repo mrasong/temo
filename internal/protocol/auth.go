@@ -23,11 +23,6 @@ const (
 	// AuthDomain prefixes canonical request strings to prevent cross-protocol replay.
 	AuthDomain = "temo-v1"
 
-	// PrivateKeyPrefix identifies base64url-encoded 32-byte Ed25519 private seeds.
-	PrivateKeyPrefix = "tsk_"
-	// PublicKeyPrefix identifies base64url-encoded 32-byte Ed25519 public keys.
-	PublicKeyPrefix = "tpk_"
-
 	// MaxClockSkew is the allowed timestamp drift between client and server.
 	MaxClockSkew = 300 * time.Second
 
@@ -76,14 +71,14 @@ func GenerateKeyPair() (ed25519.PrivateKey, ed25519.PublicKey, error) {
 	return priv, pub, nil
 }
 
-// FormatPrivateKey encodes an Ed25519 private key seed as "tsk_<43-char-base64url>".
+// FormatPrivateKey encodes an Ed25519 private key seed as 43-char unpadded base64url.
 func FormatPrivateKey(priv ed25519.PrivateKey) string {
-	return PrivateKeyPrefix + base64.RawURLEncoding.EncodeToString(priv.Seed())
+	return base64.RawURLEncoding.EncodeToString(priv.Seed())
 }
 
-// FormatPublicKey encodes an Ed25519 public key as "tpk_<43-char-base64url>".
+// FormatPublicKey encodes an Ed25519 public key as 43-char unpadded base64url.
 func FormatPublicKey(pub ed25519.PublicKey) string {
-	return PublicKeyPrefix + base64.RawURLEncoding.EncodeToString(pub)
+	return base64.RawURLEncoding.EncodeToString(pub)
 }
 
 // KeyID returns the 16-char base64url key identifier: base64url(SHA-256(pub)[:12]).
@@ -92,7 +87,7 @@ func KeyID(pub ed25519.PublicKey) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
-// ParsePrivateKey accepts only the canonical "tsk_<43-char-base64url>" format.
+// ParsePrivateKey accepts a 43-char unpadded base64url-encoded 32-byte Ed25519 private seed.
 // Use ParsePrivateKeyPEM (via `temo keygen --from-pem`) to convert OpenSSL Ed25519 PEM keys.
 func ParsePrivateKey(input string) (ed25519.PrivateKey, error) {
 	s := strings.TrimSpace(input)
@@ -100,15 +95,9 @@ func ParsePrivateKey(input string) (ed25519.PrivateKey, error) {
 		return nil, errors.New("empty private key")
 	}
 	if strings.HasPrefix(s, "-----BEGIN ") {
-		return nil, errors.New("PEM format is not accepted directly; run `temo keygen --from-pem <file>` to convert to tsk_...")
+		return nil, errors.New("PEM format is not accepted directly; run `temo keygen --from-pem <file>` to convert")
 	}
-	if strings.HasPrefix(s, PublicKeyPrefix) {
-		return nil, errors.New("expected private key (tsk_...), got public key (tpk_...)")
-	}
-	if !strings.HasPrefix(s, PrivateKeyPrefix) {
-		return nil, fmt.Errorf("private key must start with %q", PrivateKeyPrefix)
-	}
-	seed, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(s, PrivateKeyPrefix))
+	seed, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("decode private key: %w", err)
 	}
@@ -135,7 +124,7 @@ func ParsePrivateKeyPEM(input string) (ed25519.PrivateKey, error) {
 	return edPriv, nil
 }
 
-// ParsePublicKey accepts only the canonical "tpk_<43-char-base64url>" format.
+// ParsePublicKey accepts a 43-char unpadded base64url-encoded 32-byte Ed25519 public key.
 // Use ParsePublicKeyPEM (via `temo keygen --from-pem`) to convert OpenSSL Ed25519 PEM keys.
 func ParsePublicKey(input string) (ed25519.PublicKey, error) {
 	s := strings.TrimSpace(input)
@@ -143,15 +132,9 @@ func ParsePublicKey(input string) (ed25519.PublicKey, error) {
 		return nil, errors.New("empty public key")
 	}
 	if strings.HasPrefix(s, "-----BEGIN ") {
-		return nil, errors.New("PEM format is not accepted directly; run `temo keygen --from-pem <file>` to convert to tpk_...")
+		return nil, errors.New("PEM format is not accepted directly; run `temo keygen --from-pem <file>` to convert")
 	}
-	if strings.HasPrefix(s, PrivateKeyPrefix) {
-		return nil, errors.New("expected public key (tpk_...), got private key (tsk_...)")
-	}
-	if !strings.HasPrefix(s, PublicKeyPrefix) {
-		return nil, fmt.Errorf("public key must start with %q", PublicKeyPrefix)
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(s, PublicKeyPrefix))
+	raw, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("decode public key: %w", err)
 	}
@@ -179,7 +162,7 @@ func ParsePublicKeyPEM(input string) (ed25519.PublicKey, error) {
 }
 
 // ParsePublicKeysString parses TEMO_PUBLIC_KEYS from either a JSON object
-// ({"macbook":"tpk_..."}) or a comma-separated list ("macbook:tpk_...,tpk_...").
+// ({"macbook":"<pubkey>"}) or a comma-separated list ("macbook:<pubkey>,<pubkey>").
 // Bare public keys are labeled with their derived KeyID.
 func ParsePublicKeysString(spec string) (map[string]string, error) {
 	s := strings.TrimSpace(spec)

@@ -128,7 +128,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "server config file (YAML/TOML/INI/JSON; or TEMO_SERVER_CONFIG env)")
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:5021", "listen address")
 	cmd.Flags().StringVar(&dataDir, "data", "./data", "directory for SQLite database (temo.db)")
-	cmd.Flags().StringVar(&publicKeys, "public-keys", "", "authorized Ed25519 public keys (JSON map or id:tpk_...,...; or TEMO_PUBLIC_KEYS env)")
+	cmd.Flags().StringVar(&publicKeys, "public-keys", "", "authorized Ed25519 public keys (JSON map or id:<pubkey>,...; or TEMO_PUBLIC_KEYS env)")
 	cmd.Flags().StringVar(&defaultTTLStr, "default-ttl", "3d", "default TTL when not specified by client (e.g. 24h, 3d, never/-1)")
 	cmd.Flags().StringVar(&maxTTLStr, "max-ttl", "30d", "maximum allowed TTL (set never/-1 to allow permanent pages)")
 	cmd.Flags().StringVar(&cleanupInterval, "cleanup-interval", "1h", "background cleanup interval for expired pages")

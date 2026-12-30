@@ -48,8 +48,9 @@ just build   # 产物位于 ./bin/temo
 # 生成 Ed25519 密钥对（加 -o 可按 0600 权限直接落盘私钥）
 temo keygen
 temo keygen -o ~/.config/temo/temo.key
+temo keygen -i ~/.config/temo/temo.key  # 从已有私钥推导 PublicKey 与 KeyID（也可直接传 -i <PrivateKey>）
 
-# 可选：将 OpenSSL Ed25519 PEM 转换为 tsk_... / tpk_...
+# 可选：将 OpenSSL Ed25519 PEM 转换为 43 位 base64url 格式
 openssl genpkey -algorithm ED25519 -out temo.pem
 temo keygen --from-pem temo.pem -o ~/.config/temo/temo.key
 
@@ -82,8 +83,8 @@ default = "cf"
 
 [profiles.cf]
 endpoint = "https://temo.example.com"
-private_key = "tsk_..."
-# 或指向存放 tsk_... 的私钥文件：
+private_key = "<43-char-private-key>"
+# 或指向存放私钥的文件：
 # private_key_file = "~/.config/temo/temo.key"
 default_ttl = "3d"
 
@@ -106,9 +107,9 @@ cf auth login
 cf d1 create --name temo-db                                    # 复制返回的 UUID
 cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # 初始化表结构
 
-# 公钥非机密，直接通过 TEMO_PUBLIC_KEYS 传入（支持 JSON 对象或逗号分隔的 label:tpk_...）
+# 公钥非机密，直接通过 TEMO_PUBLIC_KEYS 传入（支持 JSON 对象或逗号分隔的 label:<pubkey>）
 TEMO_D1_DATABASE_ID=<database-id> \
-TEMO_PUBLIC_KEYS='{"macbook":"tpk_...","github-ci":"tpk_..."}' \
+TEMO_PUBLIC_KEYS='{"macbook":"<pubkey1>","github-ci":"<pubkey2>"}' \
 cf deploy
 
 # 或直接从本地 server.yaml 读取 pks 字段注入（仅在本地解析，不上传配置文件本身）
@@ -118,7 +119,7 @@ TEMO_D1_DATABASE_ID=<database-id> TEMO_SERVER_CONFIG=../server.yaml cf deploy
 TEMO_D1_DATABASE_ID=<database-id> \
 TEMO_DOMAIN=temo.example.com \
 TEMO_MAX_TTL=never \
-TEMO_PUBLIC_KEYS='{"macbook":"tpk_..."}' \
+TEMO_PUBLIC_KEYS='{"macbook":"<pubkey1>"}' \
 cf deploy
 ```
 
@@ -139,8 +140,8 @@ cleanup_interval: "1h"
 max_body_bytes: 0
 
 pks:
-  macbook: "tpk_..."
-  github-ci: "tpk_..."
+  macbook: "<pubkey1>"
+  github-ci: "<pubkey2>"
 ```
 
 客户端只需配置自己的 `private_key`（服务端启动时会自动按公钥派生的 `KeyID` 建立内存索引）。修改 `server.yaml` 后发送 `SIGHUP`（`kill -HUP <pid>`）即可零停机热重载公钥列表。
@@ -150,7 +151,7 @@ pks:
 ```bash
 temo serve -c ./server.yaml
 # 或直接通过参数传入公钥：
-temo serve --addr 127.0.0.1:5021 --data ./data --public-keys "macbook:tpk_..."
+temo serve --addr 127.0.0.1:5021 --data ./data --public-keys "macbook:<pubkey1>"
 ```
 
 ### Docker Compose
@@ -161,7 +162,7 @@ temo serve --addr 127.0.0.1:5021 --data ./data --public-keys "macbook:tpk_..."
 curl -fsSLO https://raw.githubusercontent.com/mrasong/temo/main/docker-compose.yml
 curl -fsSLO https://raw.githubusercontent.com/mrasong/temo/main/server.example.yaml
 mv server.example.yaml server.yaml
-# 编辑 server.yaml 填入你的 tpk_... 公钥
+# 编辑 server.yaml 填入 `temo keygen` 生成的公钥
 docker compose up -d
 
 # 查看日志、拉取更新、停止
@@ -180,7 +181,7 @@ Compose 默认监听端口 `5021`，并使用命名卷 `temo-data` 持久化 SQL
 docker run -d --name temo \
   -p 5021:5021 \
   -v $(pwd)/data:/data \
-  -e TEMO_PUBLIC_KEYS="macbook:tpk_..." \
+  -e TEMO_PUBLIC_KEYS="macbook:<pubkey1>" \
   ghcr.io/mrasong/temo:latest
 
 # 或本地构建

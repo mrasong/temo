@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mrasong/temo/internal/protocol"
 )
 
 func openDevNull(t *testing.T) *os.File {
@@ -167,11 +169,8 @@ func TestKeygenOutputFileAndPermissions(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("keygen -o failed: %v", err)
 	}
-	if strings.Contains(out.String(), "tsk_") || strings.Contains(out.String(), "PrivateKey:") {
-		t.Fatalf("stdout leaked private key:\n%s", out.String())
-	}
-	if !strings.Contains(out.String(), "PublicKey:") || !strings.Contains(out.String(), "KeyID:") {
-		t.Fatalf("stdout missing PublicKey/KeyID:\n%s", out.String())
+	if !strings.Contains(out.String(), "PrivateKey:") || !strings.Contains(out.String(), "PublicKey:") || !strings.Contains(out.String(), "KeyID:") {
+		t.Fatalf("stdout missing PrivateKey/PublicKey/KeyID:\n%s", out.String())
 	}
 
 	info, err := os.Stat(keyPath)
@@ -185,8 +184,12 @@ func TestKeygenOutputFileAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(strings.TrimSpace(string(data)), "tsk_") {
-		t.Fatalf("unexpected key file content: %q", string(data))
+	saved := strings.TrimSpace(string(data))
+	if len(saved) != 43 {
+		t.Fatalf("unexpected key file length: %d (%q)", len(saved), saved)
+	}
+	if _, err := protocol.ParsePrivateKey(saved); err != nil {
+		t.Fatalf("saved key file is not a valid private key: %v", err)
 	}
 
 	// Overwrite without --force must fail
@@ -205,6 +208,71 @@ func TestKeygenOutputFileAndPermissions(t *testing.T) {
 	cmd3.SetErr(&bytes.Buffer{})
 	if err := cmd3.Execute(); err != nil {
 		t.Fatalf("keygen -o --force failed: %v", err)
+	}
+}
+
+func TestKeygenInputDerivesPublicKeyAndKeyID(t *testing.T) {
+	priv, pub, err := protocol.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsk := protocol.FormatPrivateKey(priv)
+	wantPub := protocol.FormatPublicKey(pub)
+	wantKID := protocol.KeyID(pub)
+
+	keyFile := filepath.Join(t.TempDir(), "id.key")
+	if err := os.WriteFile(keyFile, []byte(tsk+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name  string
+		arg   string
+		stdin string
+	}{
+		{name: "inline tsk", arg: tsk},
+		{name: "key file", arg: keyFile},
+		{name: "stdin dash", arg: "-", stdin: tsk + "\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newRootCmd()
+			var out, errOut bytes.Buffer
+			cmd.SetArgs([]string{"keygen", "-i", tc.arg})
+			cmd.SetOut(&out)
+			cmd.SetErr(&errOut)
+			if tc.stdin != "" {
+				cmd.SetIn(bytes.NewBufferString(tc.stdin))
+			}
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("keygen -i %s failed: %v", tc.name, err)
+			}
+			got := out.String()
+			if !strings.Contains(got, "PrivateKey: "+tsk) {
+				t.Fatalf("output missing expected PrivateKey (%s):\n%s", tsk, got)
+			}
+			if !strings.Contains(got, wantPub) || !strings.Contains(got, wantKID) {
+				t.Fatalf("output missing expected PublicKey/KeyID (%s / %s):\n%s", wantPub, wantKID, got)
+			}
+		})
+	}
+
+	// Mutually exclusive with --from-pem and -o
+	for _, args := range [][]string{
+		{"keygen", "-i", tsk, "--from-pem", keyFile},
+		{"keygen", "-i", tsk, "-o", filepath.Join(t.TempDir(), "out.key")},
+		{"keygen", "-i", "not-a-valid-key"},
+		{"keygen", "-i", filepath.Join(t.TempDir(), "missing.key")},
+	} {
+		cmd := newRootCmd()
+		cmd.SetArgs(args)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		if err := cmd.Execute(); err == nil {
+			t.Fatalf("expected error for mutually exclusive args %v", args)
+		}
 	}
 }
 
