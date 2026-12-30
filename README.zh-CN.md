@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-极简临时 HTML / Markdown 单页发布工具，支持**真正彻底删除**（无历史快照、禁缓存、防收录），一套 CLI 同时对接 **Cloudflare Workers + D1 Free 套餐** 和 **自建 Go Server（SQLite）**。
+**temo**（**te**mporary **me**mo / **de**mo）是一款极简临时 HTML / Markdown 单页发布工具，支持**真正彻底删除**（无历史快照、禁缓存、防收录），一套 CLI 同时对接 **Cloudflare Workers + D1 Free 套餐** 和 **自建 Go Server（SQLite）**。
 
 ## 架构特点
 

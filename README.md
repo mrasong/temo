@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-A minimal CLI and server for publishing temporary single-page HTML and Markdown with **true deletion** (no history snapshots, no caching, no search indexing). One CLI seamlessly targets both **Cloudflare Workers + D1 Free Tier** and a **self-hosted Go server (SQLite)**.
+**temo** (**te**mporary **me**mo / **de**mo) is a minimal CLI and server for publishing temporary single-page HTML and Markdown with **true deletion** (no history snapshots, no caching, no search indexing). One CLI seamlessly targets both **Cloudflare Workers + D1 Free Tier** and a **self-hosted Go server (SQLite)**.
 
 ## Architecture Highlights
 
