@@ -27,7 +27,7 @@ func newPreviewCmd() *cobra.Command {
 			if asMD && asHTML {
 				return fmt.Errorf("cannot specify both --md and --html")
 			}
-			input, filename, err := readInput(args)
+			input, filename, err := readInput(args, cmd.InOrStdin())
 			if err != nil {
 				return err
 			}

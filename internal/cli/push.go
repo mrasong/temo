@@ -47,7 +47,7 @@ func runPush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts) erro
 		return fmt.Errorf("cannot specify both --md and --html")
 	}
 
-	input, filename, err := readInput(args)
+	input, filename, err := readInput(args, cmd.InOrStdin())
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,19 @@ func runPush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts) erro
 	return nil
 }
 
-func readInput(args []string) ([]byte, string, error) {
+func isStdinInteractive(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (stat.Mode() & os.ModeCharDevice) != 0
+}
+
+func readInput(args []string, stdin io.Reader) ([]byte, string, error) {
 	if len(args) > 0 && args[0] != "-" {
 		path := args[0]
 		data, err := os.ReadFile(path)
@@ -114,15 +126,11 @@ func readInput(args []string) ([]byte, string, error) {
 		return data, path, nil
 	}
 
-	stat, err := os.Stdin.Stat()
-	if err != nil {
-		return nil, "", fmt.Errorf("stat stdin: %w", err)
-	}
-	if (stat.Mode() & os.ModeCharDevice) != 0 {
+	if isStdinInteractive(stdin) {
 		return nil, "", fmt.Errorf("no input provided: pass a file path or pipe content via stdin")
 	}
 
-	data, err := io.ReadAll(os.Stdin)
+	data, err := io.ReadAll(stdin)
 	if err != nil {
 		return nil, "", fmt.Errorf("read stdin: %w", err)
 	}

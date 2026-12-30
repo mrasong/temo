@@ -76,7 +76,7 @@ func newUpdateCmd(g *globalOpts) *cobra.Command {
 			if len(args) > 1 {
 				fileArgs = args[1:]
 			}
-			input, filename, err := readInput(fileArgs)
+			input, filename, err := readInput(fileArgs, cmd.InOrStdin())
 			if err != nil {
 				return err
 			}
