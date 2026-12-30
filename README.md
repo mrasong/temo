@@ -107,11 +107,32 @@ TEMO_D1_DATABASE_ID=<database-id> TEMO_DOMAIN=temo.example.com cf deploy --secre
 
 ## Self-Hosted Go Server
 
+### Direct Binary
+
 Run directly (auto-creates the SQLite database on first start):
 
 ```bash
 temo serve --addr 127.0.0.1:8080 --data ./data --token "$TEMO_TOKEN"
 ```
+
+### Docker Compose
+
+Download [docker-compose.yml](./docker-compose.yml), write `TEMO_TOKEN` into `.env`, and start:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/mrasong/temo/main/docker-compose.yml
+echo 'TEMO_TOKEN=your-secret-token' > .env
+docker compose up -d
+
+# Logs, upgrade, stop
+docker compose logs -f
+docker compose pull && docker compose up -d
+docker compose down
+```
+
+By default, Compose listens on port `5021` (override via `TEMO_PORT`, or switch to `127.0.0.1:5021:5021` behind a reverse proxy) and stores SQLite data in the named volume `temo-data` to avoid UID `10001` permission errors. If switching to a host bind mount (`./data:/data`) on Linux, run `chown 10001:10001 ./data` first.
+
+### Docker CLI
 
 Or run with Docker (`alpine:3.21`, static multi-arch binary with no CGO):
 

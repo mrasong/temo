@@ -107,11 +107,32 @@ TEMO_D1_DATABASE_ID=<database-id> TEMO_DOMAIN=temo.example.com cf deploy --secre
 
 ## 自建 Go Server
 
-直接运行（首次启动自动建表）：
+### 直接运行
+
+首次启动自动建表：
 
 ```bash
 temo serve --addr 127.0.0.1:8080 --data ./data --token "$TEMO_TOKEN"
 ```
+
+### Docker Compose
+
+下载 [docker-compose.yml](./docker-compose.yml)，将 `TEMO_TOKEN` 写入 `.env` 后启动：
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/mrasong/temo/main/docker-compose.yml
+echo 'TEMO_TOKEN=your-secret-token' > .env
+docker compose up -d
+
+# 查看日志、拉取更新、停止
+docker compose logs -f
+docker compose pull && docker compose up -d
+docker compose down
+```
+
+默认监听端口 `5021`（可通过 `TEMO_PORT` 覆盖，或在反向代理场景下改为 `127.0.0.1:5021:5021`），并使用命名卷 `temo-data` 持久化 SQLite 数据以避免 UID `10001` 权限问题。若在 Linux 上改用宿主机目录挂载（`./data:/data`），请先执行 `chown 10001:10001 ./data`。
+
+### Docker CLI
 
 或使用 Docker（基于 `alpine:3.21`，多架构静态二进制无 CGO）：
 

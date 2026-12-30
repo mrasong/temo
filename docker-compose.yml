@@ -1,0 +1,35 @@
+services:
+  temo:
+    image: ghcr.io/mrasong/temo:latest
+    # Or pin a minor release:
+    # image: ghcr.io/mrasong/temo:0.3
+    # Or build locally from this repo:
+    # build: .
+    container_name: temo
+    restart: unless-stopped
+    ports:
+      - "${TEMO_PORT:-5021}:5021"
+      # To bind loopback only (when behind a reverse proxy), use:
+      # - "127.0.0.1:${TEMO_PORT:-5021}:5021"
+    environment:
+      TEMO_TOKEN: ${TEMO_TOKEN:?set TEMO_TOKEN in .env or environment}
+    command:
+      - --addr=0.0.0.0:5021
+      - --data=/data
+      # Optional flags (ENTRYPOINT is already `temo serve`):
+      # - --default-ttl=7d
+      # - --max-ttl=30d
+      # - --cleanup-interval=1h
+    volumes:
+      - temo-data:/data
+      # To use a host bind mount instead (on Linux, run `chown 10001:10001 ./data` first):
+      # - ./data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5021/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  temo-data:
