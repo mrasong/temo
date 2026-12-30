@@ -42,13 +42,17 @@ func newListCmd(g *globalOpts) *cobra.Command {
 				} else if pg.Views > 0 {
 					views = strconv.FormatInt(pg.Views, 10)
 				}
-				rem := time.Unix(pg.ExpiresAt, 0).Sub(now)
+				expires := "never"
+				if pg.ExpiresAt >= 0 {
+					rem := time.Unix(pg.ExpiresAt, 0).Sub(now)
+					expires = protocol.FormatDuration(rem)
+				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s/%s\n",
 					pg.ID,
 					pg.Format,
 					protocol.FormatBytes(pg.Size),
 					views,
-					protocol.FormatDuration(rem),
+					expires,
 					prof.Endpoint,
 					pg.ID,
 				)

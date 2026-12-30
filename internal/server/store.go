@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	temosql "github.com/mrasong/temo/sql"
@@ -72,7 +73,7 @@ func (s *Store) Close() error {
 // Create inserts a new page, first purging any already-expired row with the same ID so slugs can be reused.
 func (s *Store) Create(ctx context.Context, p Page) error {
 	now := time.Now().Unix()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE id = ? AND expires_at <= ?`, p.ID, now); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE id = ? AND expires_at >= 0 AND expires_at <= ?`, p.ID, now); err != nil {
 		return err
 	}
 
@@ -126,7 +127,7 @@ func (s *Store) List(ctx context.Context, now int64) ([]protocol.PageMeta, error
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, format, size, max_views, views, sandbox, expires_at, created_at
 		 FROM pages
-		 WHERE expires_at > ?
+		 WHERE expires_at < 0 OR expires_at > ?
 		 ORDER BY created_at DESC`,
 		now,
 	)
@@ -171,7 +172,7 @@ func (s *Store) Get(ctx context.Context, id string) (*Page, error) {
 // IncrementViews increments views for a non-burn active page.
 func (s *Store) IncrementViews(ctx context.Context, id string, now int64) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE pages SET views = views + 1 WHERE id = ? AND expires_at > ?`,
+		`UPDATE pages SET views = views + 1 WHERE id = ? AND (expires_at < 0 OR expires_at > ?)`,
 		id, now,
 	)
 	return err
@@ -183,7 +184,7 @@ func (s *Store) IncrementViewsAndMaybeBurn(ctx context.Context, id string, now i
 	var views int64
 	err := s.db.QueryRowContext(ctx,
 		`UPDATE pages SET views = views + 1
-		 WHERE id = ? AND expires_at > ? AND views < max_views
+		 WHERE id = ? AND (expires_at < 0 OR expires_at > ?) AND views < max_views
 		 RETURNING views`,
 		id, now,
 	).Scan(&views)
@@ -227,7 +228,7 @@ func (s *Store) DeleteAll(ctx context.Context) (int64, error) {
 
 // CleanupExpired deletes expired rows and truncates the WAL to reclaim disk space.
 func (s *Store) CleanupExpired(ctx context.Context, now int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE expires_at <= ?`, now)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM pages WHERE expires_at >= 0 AND expires_at <= ?`, now)
 	if err != nil {
 		return 0, err
 	}
@@ -243,23 +244,5 @@ func isUniqueViolation(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return containsAny(msg, "UNIQUE constraint failed", "PRIMARY KEY")
-}
-
-func containsAny(s string, subs ...string) bool {
-	for _, sub := range subs {
-		if len(sub) > 0 && indexOf(s, sub) >= 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
+	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "PRIMARY KEY")
 }

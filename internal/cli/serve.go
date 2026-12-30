@@ -18,9 +18,10 @@ import (
 
 func newServeCmd() *cobra.Command {
 	var (
+		configPath      string
 		addr            string
 		dataDir         string
-		token           string
+		publicKeys      string
 		defaultTTLStr   string
 		maxTTLStr       string
 		cleanupInterval string
@@ -32,18 +33,45 @@ func newServeCmd() *cobra.Command {
 		Short: "Run the self-hosted HTTP server backed by SQLite",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if token == "" {
-				token = os.Getenv("TEMO_TOKEN")
-			}
-			if token == "" {
-				return fmt.Errorf("missing server token: pass --token or set TEMO_TOKEN")
+			flags := cmd.Flags()
+			overrides := server.ConfigOverrides{
+				Addr:            addr,
+				HasAddr:         flags.Changed("addr"),
+				Data:            dataDir,
+				HasData:         flags.Changed("data"),
+				DefaultTTL:      defaultTTLStr,
+				HasDefaultTTL:   flags.Changed("default-ttl"),
+				MaxTTL:          maxTTLStr,
+				HasMaxTTL:       flags.Changed("max-ttl"),
+				CleanupInterval: cleanupInterval,
+				HasCleanup:      flags.Changed("cleanup-interval"),
+				MaxBodyBytes:    maxBodyBytes,
+				HasMaxBodyBytes: flags.Changed("max-body-bytes"),
+				PublicKeys:      publicKeys,
+				HasPublicKeys:   flags.Changed("public-keys"),
 			}
 
-			defaultTTL := protocol.ParseTTL(defaultTTLStr, protocol.DefaultTTL)
-			maxTTL := protocol.ParseTTL(maxTTLStr, protocol.MaxTTL)
-			cleanup := protocol.ParseTTL(cleanupInterval, time.Hour)
+			cfg, err := server.LoadConfig(configPath, overrides)
+			if err != nil {
+				return err
+			}
 
-			store, err := server.OpenStore(dataDir)
+			kr, err := protocol.NewKeyRing(cfg.PKs)
+			if err != nil {
+				return err
+			}
+
+			defaultTTL := protocol.ParseTTL(cfg.DefaultTTL, protocol.DefaultTTL)
+			maxTTL := protocol.ParseTTL(cfg.MaxTTL, protocol.MaxTTL)
+			if defaultTTL == protocol.NeverTTL && maxTTL != protocol.NeverTTL {
+				return fmt.Errorf("invalid TTL configuration: default_ttl cannot be never when max_ttl is %s", protocol.FormatTTL(maxTTL))
+			}
+			cleanup := protocol.ParseTTL(cfg.CleanupInterval, time.Hour)
+			if cleanup <= 0 {
+				cleanup = time.Hour
+			}
+
+			store, err := server.OpenStore(cfg.Data)
 			if err != nil {
 				return err
 			}
@@ -51,10 +79,10 @@ func newServeCmd() *cobra.Command {
 
 			logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 			handler := server.New(store, server.Options{
-				Token:        token,
+				KeyRing:      kr,
 				DefaultTTL:   defaultTTL,
 				MaxTTL:       maxTTL,
-				MaxBodyBytes: maxBodyBytes,
+				MaxBodyBytes: cfg.MaxBodyBytes,
 				Logger:       logger,
 			})
 
@@ -62,18 +90,20 @@ func newServeCmd() *cobra.Command {
 			defer stop()
 
 			handler.StartCleanupLoop(ctx, cleanup)
+			startReloadLoop(ctx, configPath, overrides, handler, logger)
 
 			srv := &http.Server{
-				Addr:              addr,
+				Addr:              cfg.Addr,
 				Handler:           handler,
 				ReadHeaderTimeout: 10 * time.Second,
 			}
 
 			logger.Info("temo server listening",
-				"addr", addr,
-				"data", dataDir,
-				"default_ttl", defaultTTL.String(),
-				"max_ttl", maxTTL.String(),
+				"addr", cfg.Addr,
+				"data", cfg.Data,
+				"keys", kr.Len(),
+				"default_ttl", protocol.FormatTTL(defaultTTL),
+				"max_ttl", protocol.FormatTTL(maxTTL),
 			)
 
 			errCh := make(chan error, 1)
@@ -95,11 +125,12 @@ func newServeCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "listen address")
+	cmd.Flags().StringVarP(&configPath, "config", "c", "", "server config file (YAML/TOML/INI/JSON; or TEMO_SERVER_CONFIG env)")
+	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:5021", "listen address")
 	cmd.Flags().StringVar(&dataDir, "data", "./data", "directory for SQLite database (temo.db)")
-	cmd.Flags().StringVar(&token, "token", "", "bearer token for management API (or TEMO_TOKEN env)")
-	cmd.Flags().StringVar(&defaultTTLStr, "default-ttl", "7d", "default TTL when not specified by client")
-	cmd.Flags().StringVar(&maxTTLStr, "max-ttl", "30d", "maximum allowed TTL")
+	cmd.Flags().StringVar(&publicKeys, "public-keys", "", "authorized Ed25519 public keys (JSON map or id:tpk_...,...; or TEMO_PUBLIC_KEYS env)")
+	cmd.Flags().StringVar(&defaultTTLStr, "default-ttl", "3d", "default TTL when not specified by client (e.g. 24h, 3d, never/-1)")
+	cmd.Flags().StringVar(&maxTTLStr, "max-ttl", "30d", "maximum allowed TTL (set never/-1 to allow permanent pages)")
 	cmd.Flags().StringVar(&cleanupInterval, "cleanup-interval", "1h", "background cleanup interval for expired pages")
 	cmd.Flags().Int64Var(&maxBodyBytes, "max-body-bytes", 0, "maximum request body size in bytes (0 = 50MB default)")
 	return cmd

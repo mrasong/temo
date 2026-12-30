@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,7 @@ func TestRootNoArgsInteractiveShowsHelp(t *testing.T) {
 	for _, want := range []string{
 		"Usage:",
 		"Available Commands:",
+		"keygen",
 		"ls",
 		"preview",
 		"rm",
@@ -149,6 +151,60 @@ func TestReadInputFromPipe(t *testing.T) {
 	}
 	if string(data) != "# hello" {
 		t.Fatalf("expected %q, got %q", "# hello", string(data))
+	}
+}
+
+func TestKeygenOutputFileAndPermissions(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "keys", "temo.key")
+
+	cmd := newRootCmd()
+	var out, errOut bytes.Buffer
+	cmd.SetArgs([]string{"keygen", "-o", keyPath})
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("keygen -o failed: %v", err)
+	}
+	if strings.Contains(out.String(), "tsk_") || strings.Contains(out.String(), "PrivateKey:") {
+		t.Fatalf("stdout leaked private key:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "PublicKey:") || !strings.Contains(out.String(), "KeyID:") {
+		t.Fatalf("stdout missing PublicKey/KeyID:\n%s", out.String())
+	}
+
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat key file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("key file perm = %o, want 600", perm)
+	}
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(data)), "tsk_") {
+		t.Fatalf("unexpected key file content: %q", string(data))
+	}
+
+	// Overwrite without --force must fail
+	cmd2 := newRootCmd()
+	cmd2.SetArgs([]string{"keygen", "-o", keyPath})
+	cmd2.SetOut(&bytes.Buffer{})
+	cmd2.SetErr(&bytes.Buffer{})
+	if err := cmd2.Execute(); err == nil {
+		t.Fatalf("expected overwrite error without --force")
+	}
+
+	// Overwrite with --force succeeds
+	cmd3 := newRootCmd()
+	cmd3.SetArgs([]string{"keygen", "-o", keyPath, "--force"})
+	cmd3.SetOut(&bytes.Buffer{})
+	cmd3.SetErr(&bytes.Buffer{})
+	if err := cmd3.Execute(); err != nil {
+		t.Fatalf("keygen -o --force failed: %v", err)
 	}
 }
 

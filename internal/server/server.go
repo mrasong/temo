@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mrasong/temo/internal/protocol"
@@ -24,7 +24,7 @@ const defaultMaxBodyBytes int64 = 50 << 20 // 50 MB
 
 // Options configures the self-hosted HTTP server.
 type Options struct {
-	Token        string
+	KeyRing      *protocol.KeyRing
 	DefaultTTL   time.Duration
 	MaxTTL       time.Duration
 	MaxBodyBytes int64
@@ -34,7 +34,7 @@ type Options struct {
 // Server serves the exact same HTTP API and public page behavior as the Cloudflare Worker.
 type Server struct {
 	store        *Store
-	token        string
+	keyRing      atomic.Pointer[protocol.KeyRing]
 	defaultTTL   time.Duration
 	maxTTL       time.Duration
 	maxBodyBytes int64
@@ -44,12 +44,15 @@ type Server struct {
 // New constructs a Server backed by store.
 func New(store *Store, opts Options) *Server {
 	defaultTTL := opts.DefaultTTL
-	if defaultTTL <= 0 {
+	if defaultTTL == 0 {
 		defaultTTL = protocol.DefaultTTL
 	}
 	maxTTL := opts.MaxTTL
-	if maxTTL <= 0 {
+	if maxTTL == 0 {
 		maxTTL = protocol.MaxTTL
+	}
+	if defaultTTL == protocol.NeverTTL && maxTTL != protocol.NeverTTL {
+		defaultTTL = maxTTL
 	}
 	maxBody := opts.MaxBodyBytes
 	if maxBody <= 0 {
@@ -59,14 +62,22 @@ func New(store *Store, opts Options) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Server{
+	s := &Server{
 		store:        store,
-		token:        opts.Token,
 		defaultTTL:   defaultTTL,
 		maxTTL:       maxTTL,
 		maxBodyBytes: maxBody,
 		logger:       logger,
 	}
+	if opts.KeyRing != nil {
+		s.keyRing.Store(opts.KeyRing)
+	}
+	return s
+}
+
+// SetKeyRing atomically swaps the authorized Ed25519 key ring for zero-downtime reloads.
+func (s *Server) SetKeyRing(kr *protocol.KeyRing) {
+	s.keyRing.Store(kr)
 }
 
 // StartCleanupLoop periodically deletes expired pages until ctx is cancelled.
@@ -98,21 +109,50 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	method := r.Method
 
-	// 1. Management API (constant-time Bearer auth before touching SQLite).
+	// 1. Management API (validate header, clock skew, and KeyID before reading body).
 	if path == "/api/pages" || strings.HasPrefix(path, "/api/pages/") {
-		if !s.verifyBearer(r) {
+		vh, err := s.checkAuthHeader(r)
+		if err != nil {
+			w.Header().Set("WWW-Authenticate", protocol.AuthScheme)
+			msg := "unauthorized"
+			if errors.Is(err, protocol.ErrAuthExpired) {
+				msg = err.Error()
+			}
+			writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: msg})
+			return
+		}
+
+		var rawReqBody []byte
+		if method == http.MethodPost || method == http.MethodPut {
+			limited := http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
+			rawReqBody, err = io.ReadAll(limited)
+			if err != nil {
+				var mbe *http.MaxBytesError
+				if errors.As(err, &mbe) {
+					writeJSON(w, http.StatusRequestEntityTooLarge, protocol.ErrorResponse{Error: "payload too large"})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "read body failed"})
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(rawReqBody))
+		}
+
+		if err := vh.VerifyBody(method, path, rawReqBody); err != nil {
+			w.Header().Set("WWW-Authenticate", protocol.AuthScheme)
 			writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{Error: "unauthorized"})
 			return
 		}
+		clientID := vh.ClientID
 
 		if path == "/api/pages" {
 			switch method {
 			case http.MethodGet:
 				s.handleList(w, r)
 			case http.MethodPost:
-				s.handleUpsert(w, r, "")
+				s.handleUpsert(w, r, "", clientID)
 			case http.MethodDelete:
-				s.handleDeleteAll(w, r)
+				s.handleDeleteAll(w, r, clientID)
 			default:
 				writeJSON(w, http.StatusMethodNotAllowed, protocol.ErrorResponse{Error: "method not allowed"})
 			}
@@ -126,9 +166,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch method {
 		case http.MethodPut:
-			s.handleUpsert(w, r, id)
+			s.handleUpsert(w, r, id, clientID)
 		case http.MethodDelete:
-			s.handleDeleteOne(w, r, id)
+			s.handleDeleteOne(w, r, id, clientID)
 		default:
 			writeJSON(w, http.StatusMethodNotAllowed, protocol.ErrorResponse{Error: "method not allowed"})
 		}
@@ -175,11 +215,15 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.ListResponse{Pages: pages})
 }
 
-func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID string) {
+func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID string, clientID string) {
 	now := time.Now().Unix()
 
 	ttl := protocol.ParseTTL(r.Header.Get(protocol.HeaderTTL), s.defaultTTL)
-	if ttl > s.maxTTL {
+	if ttl == protocol.NeverTTL && s.maxTTL != protocol.NeverTTL {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: "infinite TTL is disabled by server max_ttl"})
+		return
+	}
+	if ttl != protocol.NeverTTL && s.maxTTL != protocol.NeverTTL && ttl > s.maxTTL {
 		ttl = s.maxTTL
 	}
 
@@ -227,8 +271,6 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 			id = gen
 		}
 	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
 
 	var bodyBytes []byte
 	var rawBytes []byte
@@ -287,7 +329,10 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 		return
 	}
 
-	expiresAt := now + int64(ttl.Seconds())
+	expiresAt := protocol.NeverExpire
+	if ttl != protocol.NeverTTL {
+		expiresAt = now + int64(ttl.Seconds())
+	}
 	size := origSize
 	if size == 0 {
 		size = int64(len(bodyBytes))
@@ -342,10 +387,11 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 	if len(rawBytes) > 0 {
 		resp.RawURL = origin + "/" + id + ".raw"
 	}
+	s.logger.Info("page upserted", "client", clientID, "id", id, "format", format, "updated", targetID != "")
 	writeJSON(w, status, resp)
 }
 
-func (s *Server) handleDeleteOne(w http.ResponseWriter, r *http.Request, id string) {
+func (s *Server) handleDeleteOne(w http.ResponseWriter, r *http.Request, id string, clientID string) {
 	err := s.store.Delete(r.Context(), id)
 	if errors.Is(err, ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, protocol.ErrorResponse{Error: "not found"})
@@ -356,16 +402,18 @@ func (s *Server) handleDeleteOne(w http.ResponseWriter, r *http.Request, id stri
 		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "internal error"})
 		return
 	}
+	s.logger.Info("page deleted", "client", clientID, "id", id)
 	writeJSON(w, http.StatusOK, protocol.DeleteResponse{Deleted: id})
 }
 
-func (s *Server) handleDeleteAll(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteAll(w http.ResponseWriter, r *http.Request, clientID string) {
 	count, err := s.store.DeleteAll(r.Context())
 	if err != nil {
 		s.logger.Error("delete all pages failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, protocol.ErrorResponse{Error: "internal error"})
 		return
 	}
+	s.logger.Info("all pages deleted", "client", clientID, "count", count)
 	writeJSON(w, http.StatusOK, protocol.DeleteAllResponse{DeletedCount: count})
 }
 
@@ -382,7 +430,7 @@ func (s *Server) handleGetPage(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 
-	if row.ExpiresAt <= now {
+	if row.ExpiresAt >= 0 && row.ExpiresAt <= now {
 		_ = s.store.Delete(r.Context(), id)
 		writeText(w, http.StatusNotFound, "Not Found")
 		return
@@ -463,19 +511,12 @@ func (s *Server) handleGetPage(w http.ResponseWriter, r *http.Request, id string
 	_, _ = w.Write(payload)
 }
 
-func (s *Server) verifyBearer(r *http.Request) bool {
-	if s.token == "" {
-		return false
+func (s *Server) checkAuthHeader(r *http.Request) (*protocol.VerifiedHeader, error) {
+	kr := s.keyRing.Load()
+	if kr == nil {
+		return nil, protocol.ErrAuthInvalid
 	}
-	auth := r.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "Bearer ") {
-		return false
-	}
-	actual := strings.TrimPrefix(auth, "Bearer ")
-	if len(actual) != len(s.token) {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(actual), []byte(s.token)) == 1
+	return kr.CheckHeader(r.Header.Get("Authorization"), time.Now())
 }
 
 func requestOrigin(r *http.Request) string {

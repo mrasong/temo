@@ -8,6 +8,7 @@
     "dev": "cf dev",
     "deploy": "cf deploy",
     "cf-typegen": "cf workers types",
+    "test": "./node_modules/.bin/esbuild src/index.ts --bundle --format=esm --platform=neutral --outfile=.test-dist/index.mjs && node --test test/index.test.mjs && rm -rf .test-dist",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

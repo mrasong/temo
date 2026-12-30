@@ -29,7 +29,7 @@ type pushOpts struct {
 }
 
 func bindPushFlags(cmd *cobra.Command, p *pushOpts, includeSlug bool) {
-	cmd.Flags().StringVarP(&p.ttl, "ttl", "t", "", "page lifetime (e.g. 10m, 24h, 7d)")
+	cmd.Flags().StringVarP(&p.ttl, "ttl", "t", "", "page lifetime (e.g. 10m, 24h, 3d, never/-1)")
 	cmd.Flags().BoolVar(&p.burn, "burn", false, "burn after reading (max-views=1)")
 	cmd.Flags().Int64Var(&p.maxViews, "max-views", 0, "delete page after N views")
 	if includeSlug {

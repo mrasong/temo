@@ -1,6 +1,6 @@
 export interface Env {
   DB: D1Database;
-  TEMO_TOKEN: string;
+  TEMO_PUBLIC_KEYS: string;
   DEFAULT_TTL?: string;
   MAX_TTL?: string;
 }
@@ -19,6 +19,11 @@ interface PageRow {
   created_at: number;
 }
 
+interface KeyEntry {
+  clientID: string;
+  key: CryptoKey;
+}
+
 const ID_RE = /^[a-z0-9][a-z0-9-]{2,31}$/;
 const BOT_UA_RE =
   /MicroMessenger|TelegramBot|Slackbot|Discordbot|WhatsApp|Twitterbot|facebookexternalhit|LinkedInBot|Preview|Crawler|Spider|Bot\b/i;
@@ -30,6 +35,15 @@ const NO_CACHE_HEADERS: Record<string, string> = {
 
 const DEFAULT_ID_LENGTH = 16;
 const MAX_D1_PAYLOAD_BYTES = 1_900_000;
+const MAX_AUTH_BODY_BYTES = 2_500_000;
+
+const AUTH_SCHEME = "TEMO-Ed25519";
+const AUTH_DOMAIN = "temo-v1";
+const MAX_CLOCK_SKEW_SEC = 300;
+const EMPTY_BODY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+let cachedKeysSpec = "";
+let cachedKeyRing: Map<string, KeyEntry> | null = null;
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -37,10 +51,14 @@ export default {
     const path = url.pathname;
     const method = request.method;
 
-    // 1. 管理接口（全部前置 Bearer 鉴权，未通过 0 次 D1 查询）
+    // 1. 管理接口（全部前置 TEMO-Ed25519 签名鉴权，未通过 0 次 D1 查询）
     if (path === "/api/pages" || path.startsWith("/api/pages/")) {
-      if (!verifyBearer(request, env.TEMO_TOKEN)) {
-        return json({ error: "unauthorized" }, 401);
+      const auth = await verifyEd25519(request, env.TEMO_PUBLIC_KEYS);
+      if (!auth.ok) {
+        if (auth.status === 401) {
+          return json({ error: auth.error }, 401, { "WWW-Authenticate": AUTH_SCHEME });
+        }
+        return json({ error: auth.error }, auth.status);
       }
 
       if (path === "/api/pages" && method === "GET") {
@@ -92,10 +110,10 @@ export default {
     return handleGetPage(request, env, ctx, id, rawMode);
   },
 
-  // Cron Trigger：定时物理抹除过期记录
+  // Cron Trigger：定时物理抹除过期记录（跳过 expires_at = -1 的永久页面）
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    await env.DB.prepare("DELETE FROM pages WHERE expires_at <= ?").bind(now).run();
+    await env.DB.prepare("DELETE FROM pages WHERE expires_at >= 0 AND expires_at <= ?").bind(now).run();
   },
 };
 
@@ -106,7 +124,7 @@ async function handleList(env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
     `SELECT id, format, size, max_views, views, sandbox, expires_at, created_at
      FROM pages
-     WHERE expires_at > ?
+     WHERE expires_at < 0 OR expires_at > ?
      ORDER BY created_at DESC`
   )
     .bind(now)
@@ -118,9 +136,18 @@ async function handleList(env: Env): Promise<Response> {
 async function handleUpsert(request: Request, env: Env, targetId: string | null): Promise<Response> {
   const now = Math.floor(Date.now() / 1000);
   const maxTTL = parseTTL(env.MAX_TTL ?? "30d", 30 * 86400);
-  const defaultTTL = parseTTL(env.DEFAULT_TTL ?? "7d", 7 * 86400);
+  let defaultTTL = parseTTL(env.DEFAULT_TTL ?? "3d", 3 * 86400);
+  if (defaultTTL === -1 && maxTTL !== -1) {
+    defaultTTL = maxTTL;
+  }
 
-  const ttlSec = Math.min(parseTTL(request.headers.get("X-Temo-TTL") ?? "", defaultTTL), maxTTL);
+  let ttlSec = parseTTL(request.headers.get("X-Temo-TTL") ?? "", defaultTTL);
+  if (ttlSec === -1 && maxTTL !== -1) {
+    return json({ error: "infinite TTL is disabled by server max_ttl" }, 400);
+  }
+  if (ttlSec !== -1 && maxTTL !== -1) {
+    ttlSec = Math.min(ttlSec, maxTTL);
+  }
   const format = request.headers.get("X-Temo-Format") === "md" ? "md" : "html";
   const encoding = request.headers.get("X-Temo-Encoding") === "identity" ? "identity" : "gzip";
   const maxViews = Math.max(0, parseInt(request.headers.get("X-Temo-Max-Views") ?? "0", 10) || 0);
@@ -170,7 +197,7 @@ async function handleUpsert(request: Request, env: Env, targetId: string | null)
     return json({ error: "payload too large for D1 (max ~1.9MB compressed)" }, 413);
   }
 
-  const expiresAt = now + ttlSec;
+  const expiresAt = ttlSec === -1 ? -1 : now + ttlSec;
   const size = origSize || bodyBytes.byteLength;
 
   if (targetId) {
@@ -188,8 +215,8 @@ async function handleUpsert(request: Request, env: Env, targetId: string | null)
       return json({ error: "not found" }, 404);
     }
   } else {
-    // 清理同 ID 的已过期记录，允许过期 slug 被复用
-    await env.DB.prepare("DELETE FROM pages WHERE id = ? AND expires_at <= ?").bind(id, now).run();
+    // 清理同 ID 的已过期记录，允许过期 slug 被复用（不误删 expires_at = -1 的永久页面）
+    await env.DB.prepare("DELETE FROM pages WHERE id = ? AND expires_at >= 0 AND expires_at <= ?").bind(id, now).run();
 
     try {
       await env.DB.prepare(
@@ -250,8 +277,8 @@ async function handleGetPage(
     return new Response("Not Found", { status: 404, headers: NO_CACHE_HEADERS });
   }
 
-  // 已过期：立刻触发物理删除并返回 404
-  if (row.expires_at <= now) {
+  // 已过期：立刻触发物理删除并返回 404（expires_at = -1 表示永不过期）
+  if (row.expires_at >= 0 && row.expires_at <= now) {
     ctx.waitUntil(env.DB.prepare("DELETE FROM pages WHERE id = ?").bind(id).run());
     return new Response("Not Found", { status: 404, headers: NO_CACHE_HEADERS });
   }
@@ -267,7 +294,7 @@ async function handleGetPage(
     // 原子递增计数，避免高并发多看一次
     const updated = await env.DB.prepare(
       `UPDATE pages SET views = views + 1
-       WHERE id = ? AND expires_at > ? AND views < max_views
+       WHERE id = ? AND (expires_at < 0 OR expires_at > ?) AND views < max_views
        RETURNING views`
     )
       .bind(id, now)
@@ -323,24 +350,257 @@ async function handleGetPage(
   return new Response(payload, { status: 200, headers });
 }
 
-// ---------------- 工具函数 ----------------
+// ---------------- TEMO-Ed25519 鉴权 ----------------
 
-function verifyBearer(request: Request, expectedToken: string): boolean {
-  if (!expectedToken) return false;
-  const auth = request.headers.get("Authorization") ?? "";
-  if (!auth.startsWith("Bearer ")) return false;
-  const actual = auth.slice(7);
+type AuthResult =
+  | { ok: true; clientID: string }
+  | { ok: false; status: number; error: string };
 
-  const enc = new TextEncoder();
-  const a = enc.encode(actual);
-  const b = enc.encode(expectedToken);
-  if (a.byteLength !== b.byteLength) return false;
-  return crypto.subtle.timingSafeEqual(a, b);
+async function verifyEd25519(request: Request, publicKeysSpec: string): Promise<AuthResult> {
+  if (!publicKeysSpec || !publicKeysSpec.trim()) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+
+  const parsed = parseAuthHeader(request.headers.get("Authorization") ?? "");
+  if (!parsed) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - parsed.ts) > MAX_CLOCK_SKEW_SEC) {
+    return { ok: false, status: 401, error: "signature expired: check system clock" };
+  }
+
+  let ring: Map<string, KeyEntry>;
+  try {
+    ring = await loadKeyRing(publicKeysSpec);
+  } catch (err) {
+    console.error("invalid TEMO_PUBLIC_KEYS configuration", err);
+    return { ok: false, status: 500, error: "server auth misconfigured" };
+  }
+
+  const entry = ring.get(parsed.kid);
+  if (!entry) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+
+  const method = request.method.toUpperCase();
+  let bodyHash = EMPTY_BODY_SHA256;
+  if (method === "POST" || method === "PUT") {
+    const cl = parseInt(request.headers.get("Content-Length") ?? "0", 10);
+    if (Number.isFinite(cl) && cl > MAX_AUTH_BODY_BYTES) {
+      return { ok: false, status: 413, error: "payload too large for D1 (max ~1.9MB compressed)" };
+    }
+    const bodyBuf = await request.clone().arrayBuffer();
+    if (bodyBuf.byteLength > MAX_AUTH_BODY_BYTES) {
+      return { ok: false, status: 413, error: "payload too large for D1 (max ~1.9MB compressed)" };
+    }
+    if (bodyBuf.byteLength > 0) {
+      bodyHash = await sha256Hex(bodyBuf);
+    }
+  }
+
+  const path = new URL(request.url).pathname;
+  const canonical = `${AUTH_DOMAIN}\n${method}\n${path}\n${parsed.ts}\n${bodyHash}`;
+  const msgBytes = new TextEncoder().encode(canonical);
+
+  const valid = await crypto.subtle.verify(
+    { name: "Ed25519" },
+    entry.key,
+    parsed.sig,
+    msgBytes
+  );
+  if (!valid) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+
+  return { ok: true, clientID: entry.clientID };
 }
+
+function parseAuthHeader(header: string): { kid: string; ts: number; sig: Uint8Array } | null {
+  const h = header.trim();
+  if (!h) return null;
+  const spaceIdx = h.indexOf(" ");
+  if (spaceIdx <= 0) return null;
+
+  const scheme = h.slice(0, spaceIdx);
+  if (scheme.toLowerCase() !== AUTH_SCHEME.toLowerCase()) return null;
+
+  let kid = "";
+  let ts = 0;
+  let sig: Uint8Array | null = null;
+  let hasKid = false;
+  let hasTs = false;
+  let hasSig = false;
+
+  for (const part of h.slice(spaceIdx + 1).split(",")) {
+    const kv = part.trim();
+    if (!kv) continue;
+    const eqIdx = kv.indexOf("=");
+    if (eqIdx <= 0) return null;
+    const k = kv.slice(0, eqIdx).trim().toLowerCase();
+    const v = kv.slice(eqIdx + 1).trim();
+    if (!v) return null;
+
+    if (k === "kid") {
+      if (hasKid) return null;
+      kid = v;
+      hasKid = true;
+    } else if (k === "ts") {
+      if (hasTs || !/^-?\d+$/.test(v)) return null;
+      const n = Number(v);
+      if (!Number.isSafeInteger(n)) return null;
+      ts = n;
+      hasTs = true;
+    } else if (k === "sig") {
+      if (hasSig) return null;
+      const decoded = base64UrlDecode(v);
+      if (!decoded || decoded.byteLength !== 64) return null;
+      sig = decoded;
+      hasSig = true;
+    } else {
+      return null;
+    }
+  }
+
+  if (!hasKid || !hasTs || !hasSig || !sig) return null;
+  return { kid, ts, sig };
+}
+
+async function loadKeyRing(spec: string): Promise<Map<string, KeyEntry>> {
+  const trimmed = spec.trim();
+  if (cachedKeyRing && cachedKeysSpec === trimmed) {
+    return cachedKeyRing;
+  }
+
+  const rawEntries = parsePublicKeysSpec(trimmed);
+  const ring = new Map<string, KeyEntry>();
+  const seenIDs = new Set<string>();
+
+  for (const entry of rawEntries) {
+    const pubBytes = parsePublicKeyBytes(entry.rawKey);
+    const kid = await computeKeyID(pubBytes);
+    const clientID = entry.label || kid;
+    if (seenIDs.has(clientID)) {
+      throw new Error(`duplicate client ID ${clientID}`);
+    }
+    if (ring.has(kid)) {
+      const prev = ring.get(kid)!;
+      throw new Error(`duplicate public key (kid=${kid}) shared by ${prev.clientID} and ${clientID}`);
+    }
+    const cryptoKey = await crypto.subtle.importKey(
+      "raw",
+      pubBytes,
+      { name: "Ed25519" },
+      false,
+      ["verify"]
+    );
+    seenIDs.add(clientID);
+    ring.set(kid, { clientID, key: cryptoKey });
+  }
+
+  if (ring.size === 0) {
+    throw new Error("no valid public keys in TEMO_PUBLIC_KEYS");
+  }
+  cachedKeysSpec = trimmed;
+  cachedKeyRing = ring;
+  return ring;
+}
+
+function parsePublicKeysSpec(spec: string): Array<{ label: string; rawKey: string }> {
+  if (spec.startsWith("{")) {
+    const parsed = JSON.parse(spec) as Record<string, unknown>;
+    const out: Array<{ label: string; rawKey: string }> = [];
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v !== "string") {
+        throw new Error(`public key for ${k} must be a string`);
+      }
+      const label = k.trim();
+      if (!label) throw new Error("empty client ID in TEMO_PUBLIC_KEYS");
+      out.push({ label, rawKey: v });
+    }
+    return out;
+  }
+
+  const out: Array<{ label: string; rawKey: string }> = [];
+  for (const part of spec.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const colonIdx = item.indexOf(":");
+    if (colonIdx > 0) {
+      out.push({
+        label: item.slice(0, colonIdx).trim(),
+        rawKey: item.slice(colonIdx + 1).trim(),
+      });
+    } else {
+      out.push({ label: "", rawKey: item });
+    }
+  }
+  return out;
+}
+
+function parsePublicKeyBytes(input: string): Uint8Array {
+  const s = input.trim();
+  if (!s.startsWith("tpk_")) {
+    throw new Error("public key must start with tpk_ (convert OpenSSL PEM with `temo keygen --from-pem`)");
+  }
+  const raw = base64UrlDecode(s.slice(4));
+  if (!raw || raw.byteLength !== 32) {
+    throw new Error("invalid tpk_ public key length");
+  }
+  return raw;
+}
+
+async function computeKeyID(rawPub: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", rawPub));
+  return base64UrlEncode(digest.slice(0, 12));
+}
+
+async function sha256Hex(buf: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+  let hex = "";
+  for (let i = 0; i < digest.length; i++) {
+    hex += digest[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+function base64Decode(s: string): Uint8Array | null {
+  try {
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function base64UrlDecode(s: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(s)) return null;
+  const padLen = (4 - (s.length % 4)) % 4;
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat(padLen);
+  return base64Decode(b64);
+}
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// ---------------- 工具函数 ----------------
 
 function parseTTL(input: string, fallback: number): number {
   const s = input.trim().toLowerCase();
   if (!s) return fallback;
+  if (s === "never" || s === "inf" || s === "infinite" || s === "-1") {
+    return -1;
+  }
   const m = /^(\d+)(s|m|h|d)?$/.exec(s);
   if (!m) return fallback;
   const n = parseInt(m[1], 10);
@@ -366,9 +626,13 @@ function randomId(len = DEFAULT_ID_LENGTH): string {
   return out;
 }
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", ...NO_CACHE_HEADERS },
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...NO_CACHE_HEADERS,
+      ...extraHeaders,
+    },
   });
 }

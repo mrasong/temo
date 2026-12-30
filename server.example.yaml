@@ -1,0 +1,12 @@
+addr: "0.0.0.0:${env.TEMO_PORT:-5021}"
+data: "/data"
+default_ttl: "3d"
+max_ttl: "30d"       # set to "never" or "-1" to allow permanent pages
+cleanup_interval: "1h"
+max_body_bytes: 0   # 0 = 50MB default
+
+# ClientID -> PublicKey (tpk_... from `temo keygen`)
+# Note: when using docker-compose.yml, keep addr port in sync with ports/healthcheck.
+pks:
+  macbook: "tpk_replace_with_your_public_key"
+  github-ci: "tpk_replace_with_another_public_key"

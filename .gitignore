@@ -6,6 +6,8 @@ data/
 *.db-wal
 worker/node_modules/
 worker/.cloudflare/
+worker/.wrangler/
+worker/.test-dist/
 .env
 .env.*
 .DS_Store

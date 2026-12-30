@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,18 +17,19 @@ import (
 	"github.com/mrasong/temo/internal/protocol"
 )
 
-// Client talks to either the Cloudflare Worker or the self-hosted Go server.
+// Client talks to either the Cloudflare Worker or the self-hosted Go server
+// using TEMO-Ed25519 request signing.
 type Client struct {
 	Endpoint   string
-	Token      string
+	PrivateKey ed25519.PrivateKey
 	HTTPClient *http.Client
 }
 
-// New creates a Client with sensible defaults.
-func New(endpoint, token string) *Client {
+// New creates a Client authenticated with an Ed25519 private key.
+func New(endpoint string, privKey ed25519.PrivateKey) *Client {
 	return &Client{
-		Endpoint: strings.TrimRight(endpoint, "/"),
-		Token:    token,
+		Endpoint:   strings.TrimRight(endpoint, "/"),
+		PrivateKey: privKey,
 		HTTPClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
@@ -55,13 +57,18 @@ func (c *Client) Update(ctx context.Context, id string, opts PushOptions) (*prot
 	return c.upsert(ctx, http.MethodPut, "/api/pages/"+id, opts)
 }
 
+func (c *Client) sign(req *http.Request, body []byte) {
+	auth := protocol.SignRequest(c.PrivateKey, req.Method, req.URL.Path, time.Now().Unix(), body)
+	req.Header.Set("Authorization", auth)
+}
+
 func (c *Client) upsert(ctx context.Context, method, path string, opts PushOptions) (*protocol.UpsertResponse, error) {
 	gzBody, err := gzipBytes(opts.Body)
 	if err != nil {
 		return nil, fmt.Errorf("gzip body: %w", err)
 	}
 
-	var reqBody io.Reader
+	var bodyBytes []byte
 	var contentType string
 	if len(opts.RawBody) > 0 {
 		gzRaw, err := gzipBytes(opts.RawBody)
@@ -87,18 +94,18 @@ func (c *Client) upsert(ctx context.Context, method, path string, opts PushOptio
 		if err := mw.Close(); err != nil {
 			return nil, err
 		}
-		reqBody = &buf
+		bodyBytes = buf.Bytes()
 		contentType = mw.FormDataContentType()
 	} else {
-		reqBody = bytes.NewReader(gzBody)
+		bodyBytes = gzBody
 		contentType = "application/octet-stream"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.Endpoint+path, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, c.Endpoint+path, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	c.sign(req, bodyBytes)
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set(protocol.HeaderFormat, opts.Format)
 	req.Header.Set(protocol.HeaderEncoding, protocol.EncodingGzip)
@@ -129,7 +136,7 @@ func (c *Client) List(ctx context.Context) ([]protocol.PageMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	c.sign(req, nil)
 
 	var out protocol.ListResponse
 	if err := c.doJSON(req, &out); err != nil {
@@ -144,7 +151,7 @@ func (c *Client) Delete(ctx context.Context, id string) (*protocol.DeleteRespons
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	c.sign(req, nil)
 
 	var out protocol.DeleteResponse
 	if err := c.doJSON(req, &out); err != nil {
@@ -159,7 +166,7 @@ func (c *Client) DeleteAll(ctx context.Context) (*protocol.DeleteAllResponse, er
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	c.sign(req, nil)
 
 	var out protocol.DeleteAllResponse
 	if err := c.doJSON(req, &out); err != nil {

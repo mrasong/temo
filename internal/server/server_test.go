@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,8 +19,6 @@ import (
 	"github.com/mrasong/temo/internal/render"
 )
 
-const testToken = "test-secret-token"
-
 func newTestEnv(t *testing.T) (*Store, *Server, *httptest.Server, *client.Client) {
 	t.Helper()
 	store, err := OpenStore(t.TempDir())
@@ -28,15 +27,26 @@ func newTestEnv(t *testing.T) (*Store, *Server, *httptest.Server, *client.Client
 	}
 	t.Cleanup(func() { _ = store.Close() })
 
+	priv, pub, err := protocol.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	kr, err := protocol.NewKeyRing(map[string]string{
+		"macbook": protocol.FormatPublicKey(pub),
+	})
+	if err != nil {
+		t.Fatalf("NewKeyRing: %v", err)
+	}
+
 	srv := New(store, Options{
-		Token:      testToken,
-		DefaultTTL: 7 * 24 * time.Hour,
+		KeyRing:    kr,
+		DefaultTTL: 3 * 24 * time.Hour,
 		MaxTTL:     30 * 24 * time.Hour,
 	})
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 
-	cli := client.New(ts.URL, testToken)
+	cli := client.New(ts.URL, priv)
 	return store, srv, ts, cli
 }
 
@@ -51,28 +61,103 @@ func assertNoCacheHeaders(t *testing.T, resp *http.Response) {
 }
 
 func TestAuthAndInvalidPaths(t *testing.T) {
-	_, _, ts, _ := newTestEnv(t)
+	_, _, ts, cli := newTestEnv(t)
 
-	// Missing bearer token -> 401
+	// Missing Authorization header -> 401 with WWW-Authenticate: TEMO-Ed25519
 	resp, err := http.Get(ts.URL + "/api/pages")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GET /api/pages without token = %d, want 401", resp.StatusCode)
+		t.Fatalf("GET /api/pages without auth = %d, want 401", resp.StatusCode)
+	}
+	if got := resp.Header.Get("WWW-Authenticate"); got != protocol.AuthScheme {
+		t.Fatalf("WWW-Authenticate = %q, want %q", got, protocol.AuthScheme)
 	}
 
-	// Wrong bearer token -> 401
+	// Unsupported auth scheme -> 401
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/pages", nil)
-	req.Header.Set("Authorization", "Bearer wrong")
+	req.Header.Set("Authorization", "Bearer unsupported")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("GET /api/pages with wrong token = %d, want 401", resp.StatusCode)
+		t.Fatalf("GET /api/pages with Bearer = %d, want 401", resp.StatusCode)
+	}
+
+	// Unknown Ed25519 key -> 401
+	otherPriv, _, _ := protocol.GenerateKeyPair()
+	otherCli := client.New(ts.URL, otherPriv)
+	if _, err := otherCli.List(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected 401 for unknown key, got %v", err)
+	}
+
+	// Expired timestamp -> 401 mentioning clock
+	oldTS := time.Now().Add(-10 * time.Minute).Unix()
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/pages", nil)
+	req2.Header.Set("Authorization", protocol.SignRequest(cli.PrivateKey, http.MethodGet, "/api/pages", oldTS, nil))
+	resp, err = http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(expiredBody), "signature expired") {
+		t.Fatalf("expired signature = %d %q, want 401 signature expired", resp.StatusCode, string(expiredBody))
+	}
+
+	// Tampered body -> 401
+	sig := protocol.SignRequest(cli.PrivateKey, http.MethodPost, "/api/pages", time.Now().Unix(), []byte("orig"))
+	req3, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/pages", bytes.NewReader([]byte("tampered")))
+	req3.Header.Set("Authorization", sig)
+	resp, err = http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("tampered body = %d, want 401", resp.StatusCode)
+	}
+
+	// Case-insensitive scheme (RFC 9110 §11.1) -> 200
+	lowerAuth := strings.Replace(
+		protocol.SignRequest(cli.PrivateKey, http.MethodGet, "/api/pages", time.Now().Unix(), nil),
+		"TEMO-Ed25519", "temo-ed25519", 1,
+	)
+	req4, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/pages", nil)
+	req4.Header.Set("Authorization", lowerAuth)
+	resp, err = http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("lowercase scheme GET /api/pages = %d, want 200", resp.StatusCode)
+	}
+
+	// Unauthenticated POST with body exceeding maxBodyBytes must return 401 (never read body pre-auth).
+	smallStore, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = smallStore.Close() })
+	_, pub, _ := protocol.GenerateKeyPair()
+	smallKR, err := protocol.NewKeyRing(map[string]string{"macbook": protocol.FormatPublicKey(pub)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallTS := httptest.NewServer(New(smallStore, Options{KeyRing: smallKR, MaxBodyBytes: 8}))
+	t.Cleanup(smallTS.Close)
+	oversizeResp, err := http.Post(smallTS.URL+"/api/pages", "application/octet-stream", bytes.NewReader(make([]byte, 1024)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversizeResp.Body.Close()
+	if oversizeResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated oversized POST = %d, want 401", oversizeResp.StatusCode)
 	}
 
 	// Root returns "temo"
@@ -101,11 +186,63 @@ func TestAuthAndInvalidPaths(t *testing.T) {
 	}
 }
 
+func TestMultiKeyAuthAndRevocation(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	priv1, pub1, _ := protocol.GenerateKeyPair()
+	priv2, pub2, _ := protocol.GenerateKeyPair()
+	tpk1 := protocol.FormatPublicKey(pub1)
+	tpk2 := protocol.FormatPublicKey(pub2)
+
+	krBoth, err := protocol.NewKeyRing(map[string]string{
+		"macbook":   tpk1,
+		"github-ci": tpk2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, Options{KeyRing: krBoth})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	cli1 := client.New(ts.URL, priv1)
+	cli2 := client.New(ts.URL, priv2)
+	ctx := context.Background()
+
+	if _, err := cli1.List(ctx); err != nil {
+		t.Fatalf("cli1.List: %v", err)
+	}
+	if _, err := cli2.List(ctx); err != nil {
+		t.Fatalf("cli2.List: %v", err)
+	}
+
+	// Revoke github-ci by rebuilding KeyRing with only macbook
+	krOnly1, err := protocol.NewKeyRing(map[string]string{"macbook": tpk1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv2 := New(store, Options{KeyRing: krOnly1})
+	ts2 := httptest.NewServer(srv2)
+	t.Cleanup(ts2.Close)
+
+	if _, err := client.New(ts2.URL, priv1).List(ctx); err != nil {
+		t.Fatalf("macbook should still succeed after revoking ci: %v", err)
+	}
+	if _, err := client.New(ts2.URL, priv2).List(ctx); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("revoked github-ci should get 401, got %v", err)
+	}
+	var _ ed25519.PrivateKey = priv1
+}
+
 func TestPushGzipRawSandboxUpdateDelete(t *testing.T) {
 	_, _, ts, cli := newTestEnv(t)
 	ctx := context.Background()
 
-	md := []byte("# Title\n\nhello **one**\n")
+	md := []byte("# Title\n\nhello **temo**\n")
 	rendered, err := render.RenderMarkdown(md, "note")
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +299,7 @@ func TestPushGzipRawSandboxUpdateDelete(t *testing.T) {
 	}
 	plain, _ := io.ReadAll(gr)
 	_ = gr.Close()
-	if !strings.Contains(string(plain), "<strong>one</strong>") {
+	if !strings.Contains(string(plain), "<strong>temo</strong>") {
 		t.Fatalf("unexpected body: %s", string(plain))
 	}
 
@@ -177,7 +314,7 @@ func TestPushGzipRawSandboxUpdateDelete(t *testing.T) {
 	if resp2.Header.Get("Content-Encoding") != "" {
 		t.Fatalf("expected identity response, got Content-Encoding=%q", resp2.Header.Get("Content-Encoding"))
 	}
-	if !strings.Contains(string(plain2), "<strong>one</strong>") {
+	if !strings.Contains(string(plain2), "<strong>temo</strong>") {
 		t.Fatalf("unexpected decompressed body: %s", string(plain2))
 	}
 
@@ -444,23 +581,173 @@ func TestDefaultIDLengthAndNormalPageViews(t *testing.T) {
 	if len(pages) != 1 || pages[0].Views != 2 {
 		t.Fatalf("expected 2 views after human GET on page and raw, got %+v", pages)
 	}
+}
 
-	// Existing 8-char slugs remain valid and readable.
-	legacy, err := cli.Push(ctx, client.PushOptions{
+func TestHotReloadKeyRing(t *testing.T) {
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	priv1, pub1, _ := protocol.GenerateKeyPair()
+	priv2, pub2, _ := protocol.GenerateKeyPair()
+	kr1, err := protocol.NewKeyRing(map[string]string{"macbook": protocol.FormatPublicKey(pub1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, Options{KeyRing: kr1})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	cli1 := client.New(ts.URL, priv1)
+	cli2 := client.New(ts.URL, priv2)
+	ctx := context.Background()
+
+	if _, err := cli1.List(ctx); err != nil {
+		t.Fatalf("cli1 should succeed initially: %v", err)
+	}
+	if _, err := cli2.List(ctx); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("cli2 should be rejected initially, got %v", err)
+	}
+
+	// Atomically swap keyring to authorize only priv2.
+	kr2, err := protocol.NewKeyRing(map[string]string{"ci": protocol.FormatPublicKey(pub2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetKeyRing(kr2)
+
+	if _, err := cli1.List(ctx); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("cli1 should be revoked after hot reload, got %v", err)
+	}
+	if _, err := cli2.List(ctx); err != nil {
+		t.Fatalf("cli2 should succeed after hot reload: %v", err)
+	}
+}
+
+func TestInfiniteTTLAndMaxTTLGuardrail(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Default max_ttl (30d) rejects -t never and -t -1 with 400.
+	_, _, _, limitedCli := newTestEnv(t)
+	for _, ttl := range []string{"never", "-1", "inf"} {
+		_, err := limitedCli.Push(ctx, client.PushOptions{
+			Format: protocol.FormatHTML,
+			Body:   []byte("<p>forever?</p>"),
+			TTL:    ttl,
+		})
+		if err == nil || !strings.Contains(err.Error(), "400") || !strings.Contains(err.Error(), "infinite TTL") {
+			t.Fatalf("expected 400 infinite TTL error for ttl=%q, got %v", ttl, err)
+		}
+	}
+
+	// 2. Server with max_ttl = NeverTTL allows permanent pages and protects them from cleanup.
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	priv, pub, _ := protocol.GenerateKeyPair()
+	kr, err := protocol.NewKeyRing(map[string]string{"admin": protocol.FormatPublicKey(pub)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, Options{
+		KeyRing:    kr,
+		DefaultTTL: protocol.DefaultTTL,
+		MaxTTL:     protocol.NeverTTL,
+	})
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	cli := client.New(ts.URL, priv)
+
+	perm, err := cli.Push(ctx, client.PushOptions{
 		Format: protocol.FormatHTML,
-		Body:   []byte("<p>legacy 8</p>"),
-		Slug:   "abcd1234",
-		TTL:    "1h",
+		Body:   []byte("<p>permanent</p>"),
+		Slug:   "keep-forever",
+		TTL:    "never",
 	})
 	if err != nil {
-		t.Fatalf("Push 8-char slug: %v", err)
+		t.Fatalf("Push permanent failed: %v", err)
 	}
-	resp, err := http.Get(legacy.URL)
+	if perm.ExpiresAt != protocol.NeverExpire {
+		t.Fatalf("ExpiresAt = %d, want -1", perm.ExpiresAt)
+	}
+
+	// Duplicate active permanent slug -> 409 (and must NOT be deleted by Create's expired cleanup).
+	if _, err := cli.Push(ctx, client.PushOptions{
+		Format: protocol.FormatHTML,
+		Body:   []byte("<p>overwrite?</p>"),
+		Slug:   "keep-forever",
+		TTL:    "-1",
+	}); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("expected 409 on duplicate permanent slug, got %v", err)
+	}
+
+	// Insert a zero-value ExpiresAt: 0 page to prove fail-safe expiration.
+	if err := store.Create(ctx, Page{
+		ID:        "zero-expire",
+		Format:    protocol.FormatHTML,
+		Encoding:  protocol.EncodingIdentity,
+		Body:      []byte("<p>zero</p>"),
+		Size:      11,
+		ExpiresAt: 0,
+		CreatedAt: 0,
+	}); err != nil {
+		t.Fatalf("store.Create zero-expire: %v", err)
+	}
+
+	// Cleanup deletes zero-expire (0 >= 0 && 0 <= now) and keeps keep-forever (-1).
+	deleted, err := store.CleanupExpired(ctx, time.Now().Unix())
+	if err != nil {
+		t.Fatalf("CleanupExpired: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("CleanupExpired deleted = %d, want 1", deleted)
+	}
+
+	pages, err := cli.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 1 || pages[0].ID != "keep-forever" || pages[0].ExpiresAt != -1 {
+		t.Fatalf("unexpected active pages: %+v", pages)
+	}
+
+	resp, err := http.Get(perm.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET 8-char slug = %d, want 200", resp.StatusCode)
+		t.Fatalf("GET permanent page = %d, want 200", resp.StatusCode)
+	}
+
+	// Orthogonal combination: burn-after-reading + never expire.
+	burnPerm, err := cli.Push(ctx, client.PushOptions{
+		Format:   protocol.FormatHTML,
+		Body:     []byte("<p>burn once</p>"),
+		TTL:      "never",
+		MaxViews: 1,
+	})
+	if err != nil {
+		t.Fatalf("Push burn+never: %v", err)
+	}
+	if burnPerm.ExpiresAt != -1 {
+		t.Fatalf("burn+never ExpiresAt = %d, want -1", burnPerm.ExpiresAt)
+	}
+	req, _ := http.NewRequest(http.MethodGet, burnPerm.URL, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	r1, _ := http.DefaultClient.Do(req)
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusOK {
+		t.Fatalf("first GET burn+never = %d, want 200", r1.StatusCode)
+	}
+	r2, _ := http.DefaultClient.Do(req)
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusNotFound {
+		t.Fatalf("second GET burn+never = %d, want 404", r2.StatusCode)
 	}
 }

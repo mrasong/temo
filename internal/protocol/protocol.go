@@ -26,8 +26,13 @@ const (
 	EncodingGzip     = "gzip"
 	EncodingIdentity = "identity"
 
-	DefaultTTL = 7 * 24 * time.Hour
+	DefaultTTL = 3 * 24 * time.Hour
 	MaxTTL     = 30 * 24 * time.Hour
+
+	// NeverTTL signals an infinite lifetime (no expiration) in ParseTTL / server options.
+	NeverTTL = time.Duration(-1)
+	// NeverExpire is stored in pages.expires_at to represent a page that never expires.
+	NeverExpire = int64(-1)
 
 	// DefaultIDLength is the default length of randomly generated [a-z0-9] slugs (~82.7 bits of entropy).
 	DefaultIDLength = 16
@@ -43,12 +48,18 @@ var (
 	ttlRegexp = regexp.MustCompile(`^(\d+)([smhd])?$`)
 )
 
-// ParseTTL parses durations such as "30s", "10m", "24h", "7d", or bare seconds.
+// ParseTTL parses durations such as "30s", "10m", "24h", "3d", bare seconds,
+// or infinite lifetimes ("never", "inf", "infinite", "-1" -> NeverTTL).
+// "0" is not treated as infinite and falls back to fallback.
 // Matches the Cloudflare Worker's parseTTL implementation.
 func ParseTTL(input string, fallback time.Duration) time.Duration {
 	s := strings.TrimSpace(strings.ToLower(input))
 	if s == "" {
 		return fallback
+	}
+	switch s {
+	case "never", "inf", "infinite", "-1":
+		return NeverTTL
 	}
 	m := ttlRegexp.FindStringSubmatch(s)
 	if m == nil {
@@ -72,6 +83,14 @@ func ParseTTL(input string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return time.Duration(n) * unit
+}
+
+// FormatTTL renders NeverTTL as "never" and finite durations via d.String().
+func FormatTTL(d time.Duration) string {
+	if d == NeverTTL {
+		return "never"
+	}
+	return d.String()
 }
 
 // FormatDuration formats remaining TTL into a compact human-readable string.

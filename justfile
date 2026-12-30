@@ -9,16 +9,16 @@ test:
     go test -v -race ./...
 
 # Run local self-hosted server for development
-serve addr="127.0.0.1:8080" data="./data" token="dev-token":
-    go run ./cmd/temo serve --addr {{addr}} --data {{data}} --token {{token}}
+serve config="./server.yaml":
+    go run ./cmd/temo serve --config {{config}}
 
 # Initialize Cloudflare D1 schema (remote)
 init-cf-db db_id:
     cf d1 query {{db_id}} --sql "$(cat ./sql/schema.sql)"
 
-# Type-check and build Cloudflare Worker
+# Type-check, test, and build Cloudflare Worker
 check-cf:
-    cd worker && npm run typecheck && npm run build
+    cd worker && npm run typecheck && npm test && npm run build
 
 # Deploy Cloudflare Worker
 deploy-cf:

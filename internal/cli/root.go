@@ -14,9 +14,10 @@ import (
 var Version = "dev"
 
 type globalOpts struct {
-	profile  string
-	endpoint string
-	token    string
+	profile        string
+	endpoint       string
+	privateKey     string
+	privateKeyFile string
 }
 
 // Execute runs the root `temo` command.
@@ -47,13 +48,15 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	root.PersistentFlags().StringVarP(&g.profile, "profile", "p", "", "backend profile name from config.toml")
+	root.PersistentFlags().StringVarP(&g.profile, "profile", "p", "", "backend profile name from config file")
 	root.PersistentFlags().StringVar(&g.endpoint, "endpoint", "", "backend endpoint URL (overrides config/env)")
-	root.PersistentFlags().StringVar(&g.token, "token", "", "bearer token (overrides config/env)")
+	root.PersistentFlags().StringVar(&g.privateKey, "private-key", "", "Ed25519 private key (tsk_...; overrides config/env)")
+	root.PersistentFlags().StringVar(&g.privateKeyFile, "private-key-file", "", "path to Ed25519 private key file (overrides config/env)")
 
 	bindPushFlags(root, &p, true)
 
 	root.AddCommand(
+		newKeygenCmd(),
 		newListCmd(&g),
 		newUpdateCmd(&g),
 		newDeleteCmd(&g),
@@ -66,12 +69,13 @@ func newRootCmd() *cobra.Command {
 
 func resolveClient(g *globalOpts) (*client.Client, config.Profile, error) {
 	prof, err := config.Resolve(config.Overrides{
-		Profile:  g.profile,
-		Endpoint: g.endpoint,
-		Token:    g.token,
+		Profile:        g.profile,
+		Endpoint:       g.endpoint,
+		PrivateKey:     g.privateKey,
+		PrivateKeyFile: g.privateKeyFile,
 	})
 	if err != nil {
 		return nil, config.Profile{}, err
 	}
-	return client.New(prof.Endpoint, prof.Token), prof, nil
+	return client.New(prof.Endpoint, prof.SigningKey), prof, nil
 }

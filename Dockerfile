@@ -27,7 +27,7 @@ COPY --from=builder /out/temo /usr/local/bin/temo
 USER temo
 WORKDIR /data
 VOLUME ["/data"]
-EXPOSE 8080
+EXPOSE 5021
 
 ENTRYPOINT ["temo", "serve"]
-CMD ["--addr", "0.0.0.0:8080", "--data", "/data"]
+CMD ["--addr", "0.0.0.0:5021", "--data", "/data"]

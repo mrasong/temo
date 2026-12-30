@@ -14,7 +14,7 @@
   - 默认随机 slug 为 16 位小写字母数字（`[a-z0-9]`，约 82.7 bit 熵）并采用无偏随机采样；自定义 `--slug` 支持 3–32 位。
   - 阅后即焚（`--burn` / `--max-views`）采用 SQLite 原子递增并在达标时同步 `DELETE`，同时拦截常见聊天软件预览爬虫（微信 / Telegram / Slack / Discord 等）避免误烧。
   - 普通页面（`max_views = 0`）：**自建 Go Server** 会统计 `/:id` 和 `/:id.raw` 的人工 `GET` 访问次数（过滤 `HEAD` 与预览爬虫）；**Cloudflare Worker** 保持纯读（0 次 D1 写入）以节省免费写配额。
-  - 管理接口统一使用 `Authorization: Bearer <token>`，避免托管 HTML 中的 XSS 窃取管理权限。
+  - 管理接口采用 **`Authorization: TEMO-Ed25519`** 多公钥请求签名认证（含 `kid`、`ts` ±300s 防重放窗口与请求体 SHA-256 哈希）。服务端只存公钥（零私钥存储、鉴权 0 次 DB / D1 查询），支持按设备 / CI 独立吊销。
 
 ## 安装
 
@@ -45,9 +45,18 @@ just build   # 产物位于 ./bin/temo
 ## 使用方法（CLI）
 
 ```bash
+# 生成 Ed25519 密钥对（加 -o 可按 0600 权限直接落盘私钥）
+temo keygen
+temo keygen -o ~/.config/temo/temo.key
+
+# 可选：将 OpenSSL Ed25519 PEM 转换为 tsk_... / tpk_...
+openssl genpkey -algorithm ED25519 -out temo.pem
+temo keygen --from-pem temo.pem -o ~/.config/temo/temo.key
+
 # 推送文件（自动识别 html / md，返回链接并复制到剪贴板）
 temo demo.html
 temo note.md -t 24h                 # 24 小时后自动销毁
+temo doc.html -t never              # 永不过期（需服务端开启 max_ttl: "never"）
 temo secret.md --burn               # 阅后即焚（防爬虫误触发）
 temo demo.html --slug my-demo       # 自定义短路径（3-32 位 [a-z0-9-]）
 temo untrusted.html --sandbox       # 附带 Content-Security-Policy: sandbox
@@ -66,23 +75,25 @@ temo preview note.md                # 本地临时预览（与线上渲染效果
 
 ## 多后端配置
 
-在 `~/.config/temo/config.toml` 配置多个后端，用 `-p <profile>` 切换：
+在 `~/.config/temo/config.toml` 配置多个后端（自动按顺序探测 `config.{toml,yaml,yml,ini,json}`，或通过 `TEMO_CONFIG` 指定），用 `-p <profile>` 切换：
 
 ```toml
 default = "cf"
 
 [profiles.cf]
 endpoint = "https://temo.example.com"
-token = "your-cf-secret-token"
-default_ttl = "7d"
+private_key = "tsk_..."
+# 或指向存放 tsk_... 的私钥文件：
+# private_key_file = "~/.config/temo/temo.key"
+default_ttl = "3d"
 
 [profiles.nas]
-endpoint = "https://temo.internal.example.com"
-token = "your-nas-secret-token"
+endpoint = "http://127.0.0.1:5021"
+private_key_file = "~/.config/temo/nas.key"
 default_ttl = "30d"
 ```
 
-也可以通过环境变量 `TEMO_ENDPOINT` / `TEMO_TOKEN` / `TEMO_DEFAULT_TTL` 或参数 `--endpoint` / `--token` 临时覆盖。
+也可以通过环境变量 `TEMO_ENDPOINT` / `TEMO_PRIVATE_KEY` / `TEMO_PRIVATE_KEY_FILE` / `TEMO_DEFAULT_TTL` 或参数 `--endpoint` / `--private-key` / `--private-key-file` 临时覆盖。
 
 ## 部署 Cloudflare Worker（Free Tier）
 
@@ -95,33 +106,62 @@ cf auth login
 cf d1 create --name temo-db                                    # 复制返回的 UUID
 cf d1 query <database-id> --sql "$(cat ../sql/schema.sql)"     # 初始化表结构
 
-# 将管理 Token 写入本地 secrets 文件（已在 .gitignore 中忽略）
-echo 'TEMO_TOKEN=your-secret-token' > .env.secrets
-TEMO_D1_DATABASE_ID=<database-id> cf deploy --secrets-file .env.secrets
+# 公钥非机密，直接通过 TEMO_PUBLIC_KEYS 传入（支持 JSON 对象或逗号分隔的 label:tpk_...）
+TEMO_D1_DATABASE_ID=<database-id> \
+TEMO_PUBLIC_KEYS='{"macbook":"tpk_...","github-ci":"tpk_..."}' \
+cf deploy
 
-# 可选：绑定同一 Cloudflare 账号下的自定义域名
-TEMO_D1_DATABASE_ID=<database-id> TEMO_DOMAIN=temo.example.com cf deploy --secrets-file .env.secrets
+# 或直接从本地 server.yaml 读取 pks 字段注入（仅在本地解析，不上传配置文件本身）
+TEMO_D1_DATABASE_ID=<database-id> TEMO_SERVER_CONFIG=../server.yaml cf deploy
+
+# 可选：开启永久页面（-t never / -1）并绑定自定义域名
+TEMO_D1_DATABASE_ID=<database-id> \
+TEMO_DOMAIN=temo.example.com \
+TEMO_MAX_TTL=never \
+TEMO_PUBLIC_KEYS='{"macbook":"tpk_..."}' \
+cf deploy
 ```
 
 `worker/cloudflare.config.ts` 已配置每 6 小时执行一次的免费 Cron Trigger 自动清理过期页面，并启用了 observability 日志与 traces。
 
 ## 自建 Go Server
 
+### 配置文件（`server.yaml`）
+
+复制 [server.example.yaml](./server.example.yaml) 为 `server.yaml`。基于 Viper，支持 YAML / TOML / INI / JSON 以及 `${env.NAME:-default}` 占位符展开：
+
+```yaml
+addr: "0.0.0.0:${env.TEMO_PORT:-5021}"
+data: "/data"
+default_ttl: "3d"
+max_ttl: "30d"       # 设为 "never" 或 "-1" 可允许永久页面
+cleanup_interval: "1h"
+max_body_bytes: 0
+
+pks:
+  macbook: "tpk_..."
+  github-ci: "tpk_..."
+```
+
+客户端只需配置自己的 `private_key`（服务端启动时会自动按公钥派生的 `KeyID` 建立内存索引）。修改 `server.yaml` 后发送 `SIGHUP`（`kill -HUP <pid>`）即可零停机热重载公钥列表。
+
 ### 直接运行
 
-首次启动自动建表：
-
 ```bash
-temo serve --addr 127.0.0.1:8080 --data ./data --token "$TEMO_TOKEN"
+temo serve -c ./server.yaml
+# 或直接通过参数传入公钥：
+temo serve --addr 127.0.0.1:5021 --data ./data --public-keys "macbook:tpk_..."
 ```
 
 ### Docker Compose
 
-下载 [docker-compose.yml](./docker-compose.yml)，将 `TEMO_TOKEN` 写入 `.env` 后启动：
+下载 [docker-compose.yml](./docker-compose.yml) 与 [server.example.yaml](./server.example.yaml)，填入 `temo keygen` 生成的公钥后直接启动（无需 `.env` 或前置环境变量）：
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/mrasong/temo/main/docker-compose.yml
-echo 'TEMO_TOKEN=your-secret-token' > .env
+curl -fsSLO https://raw.githubusercontent.com/mrasong/temo/main/server.example.yaml
+mv server.example.yaml server.yaml
+# 编辑 server.yaml 填入你的 tpk_... 公钥
 docker compose up -d
 
 # 查看日志、拉取更新、停止
@@ -130,7 +170,7 @@ docker compose pull && docker compose up -d
 docker compose down
 ```
 
-默认监听端口 `5021`（可通过 `TEMO_PORT` 覆盖，或在反向代理场景下改为 `127.0.0.1:5021:5021`），并使用命名卷 `temo-data` 持久化 SQLite 数据以避免 UID `10001` 权限问题。若在 Linux 上改用宿主机目录挂载（`./data:/data`），请先执行 `chown 10001:10001 ./data`。
+Compose 默认监听端口 `5021`，并使用命名卷 `temo-data` 持久化 SQLite 数据以避免 UID `10001` 权限问题。若在 Linux 上改用宿主机目录挂载（`./data:/data`），请先执行 `chown 10001:10001 ./data`。
 
 ### Docker CLI
 
@@ -138,9 +178,9 @@ docker compose down
 
 ```bash
 docker run -d --name temo \
-  -p 8080:8080 \
+  -p 5021:5021 \
   -v $(pwd)/data:/data \
-  -e TEMO_TOKEN="your-secret-token" \
+  -e TEMO_PUBLIC_KEYS="macbook:tpk_..." \
   ghcr.io/mrasong/temo:latest
 
 # 或本地构建
