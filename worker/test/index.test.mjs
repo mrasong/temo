@@ -356,6 +356,57 @@ test("HTML multipart POST drops raw_body before D1 size check and returns 404 on
   assert.equal(rawResp.status, 404);
 });
 
+test("txt and json formats set Content-Type + nosniff and drop raw_body", async () => {
+  const kp = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const rawPub = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", kp.publicKey));
+  const pub = b64urlEncode(rawPub);
+  const db = createMockDB();
+  const env = { DB: db, TEMO_PUBLIC_KEYS: `macbook:${pub}` };
+  const now = Math.floor(Date.now() / 1000);
+
+  for (const tc of [
+    { slug: "log-doc", format: "txt", content: "# not markdown\n", wantCT: "text/plain; charset=utf-8" },
+    { slug: "json-doc", format: "json", content: '{"ok":true}', wantCT: "application/json; charset=utf-8" },
+  ]) {
+    const form = new FormData();
+    form.append("body", new Blob([tc.content], { type: "application/octet-stream" }), "body");
+    form.append("raw_body", new Blob([tc.content], { type: "application/octet-stream" }), "raw");
+    const tmpReq = new Request("https://t.example.com/api/pages", { method: "POST", body: form });
+    const contentType = tmpReq.headers.get("Content-Type");
+    const wireBytes = new Uint8Array(await tmpReq.arrayBuffer());
+    const auth = await signRequest(kp, "POST", "/api/pages", now, wireBytes);
+
+    const res = await worker.fetch(
+      new Request("https://t.example.com/api/pages", {
+        method: "POST",
+        headers: {
+          Authorization: auth,
+          "Content-Type": contentType,
+          "X-Temo-Encoding": "identity",
+          "X-Temo-Format": tc.format,
+          "X-Temo-Slug": tc.slug,
+        },
+        body: wireBytes,
+      }),
+      env,
+      mockCtx
+    );
+    assert.equal(res.status, 201);
+    const created = await res.json();
+    assert.equal(created.raw_url, undefined);
+    assert.equal(db.rows.get(tc.slug).raw_body, null);
+
+    const pageResp = await worker.fetch(new Request(`https://t.example.com/${tc.slug}`), env, mockCtx);
+    assert.equal(pageResp.status, 200);
+    assert.equal(pageResp.headers.get("Content-Type"), tc.wantCT);
+    assert.equal(pageResp.headers.get("X-Content-Type-Options"), "nosniff");
+    assert.equal(await pageResp.text(), tc.content);
+
+    const rawResp = await worker.fetch(new Request(`https://t.example.com/${tc.slug}.raw`), env, mockCtx);
+    assert.equal(rawResp.status, 404);
+  }
+});
+
 test("permanent TTL (-1) guardrail and Cron cleanup", async () => {
   const kp = await globalThis.crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const rawPub = new Uint8Array(await globalThis.crypto.subtle.exportKey("raw", kp.publicKey));

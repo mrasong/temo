@@ -2,7 +2,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-**temo** (**te**mporary **me**mo / **de**mo) is a minimal CLI and server for publishing temporary single-page HTML and Markdown with **true deletion** (no history snapshots, no caching, no search indexing). One CLI seamlessly targets both **Cloudflare Workers + D1 Free Tier** and a **self-hosted Go server (SQLite)**.
+**temo** (**te**mporary **me**mo / **de**mo) is a minimal CLI and server for publishing temporary single-page HTML, Markdown, JSON, and plain text with **true deletion** (no history snapshots, no caching, no search indexing). One CLI seamlessly targets both **Cloudflare Workers + D1 Free Tier** and a **self-hosted Go server (SQLite)**.
 
 ## Architecture Highlights
 
@@ -54,17 +54,21 @@ temo keygen -i ~/.config/temo/temo.key  # derive PublicKey and KeyID from existi
 openssl genpkey -algorithm ED25519 -out temo.pem
 temo keygen --from-pem temo.pem -o ~/.config/temo/temo.key
 
-# Publish files (auto-detects html / md, prints URL and copies to clipboard)
+# Publish files (auto-detects md / html / json; all other text files default to txt)
 temo demo.html
 temo note.md -t 24h                 # auto-delete after 24 hours
+temo data.json                      # served as application/json
+temo app.log                        # served as text/plain (same for .yaml/.yml/.toml/.sh/.jsonc/etc.)
 temo doc.html -t never              # never expire (requires server max_ttl: "never")
 temo secret.md --burn               # burn after reading (crawler-safe)
 temo demo.html --slug my-demo       # custom slug (3-32 chars, [a-z0-9-])
 temo untrusted.html --sandbox       # attach Content-Security-Policy: sandbox
 
-# Pipe from stdin
+# Pipe from stdin (defaults to plain text; pass --md / --html / --json to override)
+git diff | temo -t 1h
 cat report.md | temo --md -t 1h
 echo "<h1>hello</h1>" | temo --html
+echo '{"ok":true}' | temo --json
 
 # Manage & preview
 temo ls                             # list your own active pages (ANSI color in TTY; respects NO_COLOR)

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,8 @@ type pushOpts struct {
 	sandbox  bool
 	asMD     bool
 	asHTML   bool
+	asTXT    bool
+	asJSON   bool
 	noRaw    bool
 	noCopy   bool
 }
@@ -38,13 +41,36 @@ func bindPushFlags(cmd *cobra.Command, p *pushOpts, includeSlug bool) {
 	cmd.Flags().BoolVar(&p.sandbox, "sandbox", false, "add Content-Security-Policy: sandbox header")
 	cmd.Flags().BoolVar(&p.asMD, "md", false, "treat input as Markdown")
 	cmd.Flags().BoolVar(&p.asHTML, "html", false, "treat input as HTML")
+	cmd.Flags().BoolVar(&p.asTXT, "txt", false, "treat input as plain text")
+	cmd.Flags().BoolVar(&p.asJSON, "json", false, "treat input as JSON")
 	cmd.Flags().BoolVar(&p.noRaw, "no-raw", false, "do not upload raw Markdown source for /:id.raw")
 	cmd.Flags().BoolVar(&p.noCopy, "no-copy", false, "do not copy the resulting URL to clipboard")
 }
 
+func validateFormatFlags(asMD, asHTML, asTXT, asJSON bool) error {
+	count := 0
+	for _, b := range []bool{asMD, asHTML, asTXT, asJSON} {
+		if b {
+			count++
+		}
+	}
+	if count > 1 {
+		return fmt.Errorf("cannot specify more than one of --md, --html, --txt, --json")
+	}
+	return nil
+}
+
+func isBinaryInput(data []byte) bool {
+	sample := data
+	if len(sample) > 8000 {
+		sample = sample[:8000]
+	}
+	return bytes.IndexByte(sample, 0) >= 0
+}
+
 func preparePush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts, allowSlug bool) (*client.Client, client.PushOptions, error) {
-	if p.asMD && p.asHTML {
-		return nil, client.PushOptions{}, fmt.Errorf("cannot specify both --md and --html")
+	if err := validateFormatFlags(p.asMD, p.asHTML, p.asTXT, p.asJSON); err != nil {
+		return nil, client.PushOptions{}, err
 	}
 
 	input, filename, err := readInput(args, cmd.InOrStdin())
@@ -54,8 +80,11 @@ func preparePush(cmd *cobra.Command, args []string, g *globalOpts, p *pushOpts, 
 	if len(input) == 0 {
 		return nil, client.PushOptions{}, fmt.Errorf("input is empty")
 	}
+	if isBinaryInput(input) {
+		return nil, client.PushOptions{}, fmt.Errorf("binary files are not supported (temo only supports text files)")
+	}
 
-	format, body, err := prepareContent(input, filename, p.asMD, p.asHTML)
+	format, body, err := prepareContent(input, filename, p.asMD, p.asHTML, p.asTXT, p.asJSON)
 	if err != nil {
 		return nil, client.PushOptions{}, err
 	}
@@ -153,12 +182,16 @@ func readInput(args []string, stdin io.Reader) ([]byte, string, error) {
 	return data, "", nil
 }
 
-func detectFormat(filename string, asMD, asHTML bool) string {
-	if asMD {
+func detectFormat(filename string, asMD, asHTML, asTXT, asJSON bool) string {
+	switch {
+	case asMD:
 		return protocol.FormatMD
-	}
-	if asHTML {
+	case asHTML:
 		return protocol.FormatHTML
+	case asTXT:
+		return protocol.FormatTXT
+	case asJSON:
+		return protocol.FormatJSON
 	}
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch ext {
@@ -166,14 +199,16 @@ func detectFormat(filename string, asMD, asHTML bool) string {
 		return protocol.FormatMD
 	case ".html", ".htm", ".xhtml":
 		return protocol.FormatHTML
+	case ".json":
+		return protocol.FormatJSON
 	default:
-		return protocol.FormatMD
+		return protocol.FormatTXT
 	}
 }
 
-func prepareContent(input []byte, filename string, asMD, asHTML bool) (string, []byte, error) {
-	format := detectFormat(filename, asMD, asHTML)
-	if format == protocol.FormatHTML {
+func prepareContent(input []byte, filename string, asMD, asHTML, asTXT, asJSON bool) (string, []byte, error) {
+	format := detectFormat(filename, asMD, asHTML, asTXT, asJSON)
+	if format != protocol.FormatMD {
 		return format, input, nil
 	}
 	fallbackTitle := "temo"

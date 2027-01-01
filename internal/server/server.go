@@ -253,8 +253,13 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 	}
 
 	format := protocol.FormatHTML
-	if r.Header.Get(protocol.HeaderFormat) == protocol.FormatMD {
+	switch r.Header.Get(protocol.HeaderFormat) {
+	case protocol.FormatMD:
 		format = protocol.FormatMD
+	case protocol.FormatTXT:
+		format = protocol.FormatTXT
+	case protocol.FormatJSON:
+		format = protocol.FormatJSON
 	}
 
 	encoding := protocol.EncodingGzip
@@ -334,7 +339,7 @@ func (s *Server) handleUpsert(w http.ResponseWriter, r *http.Request, targetID s
 		bodyBytes = rawReqBody
 	}
 
-	if format == protocol.FormatHTML {
+	if format != protocol.FormatMD {
 		rawBytes = nil
 	}
 	if len(bodyBytes) == 0 {
@@ -508,10 +513,20 @@ func (s *Server) handleGetPage(w http.ResponseWriter, r *http.Request, id string
 	setNoCacheHeaders(h)
 	if rawMode {
 		h.Set("Content-Type", "text/plain; charset=utf-8")
+		h.Set("X-Content-Type-Options", "nosniff")
 	} else {
-		h.Set("Content-Type", "text/html; charset=utf-8")
-		if row.Sandbox == 1 {
-			h.Set("Content-Security-Policy", "sandbox")
+		switch row.Format {
+		case protocol.FormatTXT:
+			h.Set("Content-Type", "text/plain; charset=utf-8")
+			h.Set("X-Content-Type-Options", "nosniff")
+		case protocol.FormatJSON:
+			h.Set("Content-Type", "application/json; charset=utf-8")
+			h.Set("X-Content-Type-Options", "nosniff")
+		default:
+			h.Set("Content-Type", "text/html; charset=utf-8")
+			if row.Sandbox == 1 {
+				h.Set("Content-Security-Policy", "sandbox")
+			}
 		}
 	}
 

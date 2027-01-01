@@ -34,8 +34,8 @@ func newRootCmd() *cobra.Command {
 
 	root := &cobra.Command{
 		Use:           "temo [file]",
-		Short:         "Publish temporary HTML and Markdown pages with true deletion",
-		Long:          "temo publishes temporary HTML and Markdown pages to Cloudflare Workers + D1 (free tier) or a self-hosted Go server (`temo serve`).",
+		Short:         "Publish temporary HTML, Markdown, JSON, and plain-text pages with true deletion",
+		Long:          "temo publishes temporary HTML, Markdown, JSON, and plain-text pages to Cloudflare Workers + D1 (free tier) or a self-hosted Go server (`temo serve`).",
 		Version:       Version,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,

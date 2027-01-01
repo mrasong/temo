@@ -480,4 +480,75 @@ func TestPreparePushRawBodyByFormat(t *testing.T) {
 	if optsMDNoRaw.Format != protocol.FormatMD || len(optsMDNoRaw.RawBody) != 0 {
 		t.Fatalf("expected Markdown --no-raw to omit RawBody, got format=%s rawLen=%d", optsMDNoRaw.Format, len(optsMDNoRaw.RawBody))
 	}
+
+	// .json -> json format, no RawBody.
+	jsonFile := filepath.Join(dir, "data.json")
+	if err := os.WriteFile(jsonFile, []byte(`{"ok":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var pJSON pushOpts
+	_, optsJSON, err := preparePush(cmd, []string{jsonFile}, &g, &pJSON, true)
+	if err != nil {
+		t.Fatalf("preparePush(json): %v", err)
+	}
+	if optsJSON.Format != protocol.FormatJSON || len(optsJSON.RawBody) != 0 {
+		t.Fatalf("expected JSON upload with no RawBody, got format=%s rawLen=%d", optsJSON.Format, len(optsJSON.RawBody))
+	}
+
+	// Any other text extension, extensionless file, and stdin without flags default to txt with no RawBody.
+	for _, name := range []string{"app.log", "cfg.yaml", "cfg.yml", "cfg.toml", "run.sh", "wrangler.jsonc", "data.jsonl", "Makefile"} {
+		fp := filepath.Join(dir, name)
+		if err := os.WriteFile(fp, []byte("hello text\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var pTXT pushOpts
+		_, optsTXT, err := preparePush(cmd, []string{fp}, &g, &pTXT, true)
+		if err != nil {
+			t.Fatalf("preparePush(%s): %v", name, err)
+		}
+		if optsTXT.Format != protocol.FormatTXT || len(optsTXT.RawBody) != 0 {
+			t.Fatalf("%s: got format=%s rawLen=%d, want txt and 0", name, optsTXT.Format, len(optsTXT.RawBody))
+		}
+	}
+
+	// Stdin pipe defaults to txt; explicit flags override.
+	cmdPipe := newRootCmd()
+	cmdPipe.SetIn(bytes.NewBufferString("plain log line\n"))
+	var pPipe pushOpts
+	_, optsPipe, err := preparePush(cmdPipe, nil, &g, &pPipe, true)
+	if err != nil || optsPipe.Format != protocol.FormatTXT || len(optsPipe.RawBody) != 0 {
+		t.Fatalf("stdin default: got format=%s rawLen=%d err=%v, want txt", optsPipe.Format, len(optsPipe.RawBody), err)
+	}
+
+	cmdPipeMD := newRootCmd()
+	cmdPipeMD.SetIn(bytes.NewBufferString("# heading\n"))
+	pPipeMD := pushOpts{asMD: true}
+	_, optsPipeMD, err := preparePush(cmdPipeMD, nil, &g, &pPipeMD, true)
+	if err != nil || optsPipeMD.Format != protocol.FormatMD || string(optsPipeMD.RawBody) != "# heading\n" {
+		t.Fatalf("stdin --md: got format=%s raw=%q err=%v", optsPipeMD.Format, string(optsPipeMD.RawBody), err)
+	}
+
+	cmdPipeJSON := newRootCmd()
+	cmdPipeJSON.SetIn(bytes.NewBufferString(`{"a":1}`))
+	pPipeJSON := pushOpts{asJSON: true}
+	_, optsPipeJSON, err := preparePush(cmdPipeJSON, nil, &g, &pPipeJSON, true)
+	if err != nil || optsPipeJSON.Format != protocol.FormatJSON || len(optsPipeJSON.RawBody) != 0 {
+		t.Fatalf("stdin --json: got format=%s rawLen=%d err=%v", optsPipeJSON.Format, len(optsPipeJSON.RawBody), err)
+	}
+
+	// Multiple format flags rejected.
+	pConflict := pushOpts{asMD: true, asTXT: true}
+	if _, _, err := preparePush(cmd, []string{mdFile}, &g, &pConflict, true); err == nil {
+		t.Fatalf("expected error when multiple format flags are set")
+	}
+
+	// Binary input with NUL byte rejected locally.
+	binFile := filepath.Join(dir, "photo.png")
+	if err := os.WriteFile(binFile, []byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0x01}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var pBin pushOpts
+	if _, _, err := preparePush(cmd, []string{binFile}, &g, &pBin, true); err == nil || !strings.Contains(err.Error(), "binary files are not supported") {
+		t.Fatalf("expected binary file rejection, got %v", err)
+	}
 }

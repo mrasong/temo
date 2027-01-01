@@ -17,15 +17,17 @@ import (
 func newPreviewCmd() *cobra.Command {
 	var asMD bool
 	var asHTML bool
+	var asTXT bool
+	var asJSON bool
 	var addr string
 
 	cmd := &cobra.Command{
 		Use:   "preview [file]",
-		Short: "Preview rendered HTML/Markdown locally on a temporary HTTP server",
+		Short: "Preview rendered HTML/Markdown/JSON/text locally on a temporary HTTP server",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if asMD && asHTML {
-				return fmt.Errorf("cannot specify both --md and --html")
+			if err := validateFormatFlags(asMD, asHTML, asTXT, asJSON); err != nil {
+				return err
 			}
 			input, filename, err := readInput(args, cmd.InOrStdin())
 			if err != nil {
@@ -34,7 +36,10 @@ func newPreviewCmd() *cobra.Command {
 			if len(input) == 0 {
 				return fmt.Errorf("input is empty")
 			}
-			_, body, err := prepareContent(input, filename, asMD, asHTML)
+			if isBinaryInput(input) {
+				return fmt.Errorf("binary files are not supported (temo only supports text files)")
+			}
+			format, body, err := prepareContent(input, filename, asMD, asHTML, asTXT, asJSON)
 			if err != nil {
 				return err
 			}
@@ -46,14 +51,23 @@ func newPreviewCmd() *cobra.Command {
 
 			mux := http.NewServeMux()
 			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", protocol.CacheControlValue)
 				if r.URL.Path == "/raw" {
-					w.Header().Set("Cache-Control", protocol.CacheControlValue)
 					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
 					_, _ = w.Write(input)
 					return
 				}
-				w.Header().Set("Cache-Control", protocol.CacheControlValue)
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				switch format {
+				case protocol.FormatTXT:
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+				case protocol.FormatJSON:
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.Header().Set("X-Content-Type-Options", "nosniff")
+				default:
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				}
 				_, _ = w.Write(body)
 			})
 
@@ -84,6 +98,8 @@ func newPreviewCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&asMD, "md", false, "treat input as Markdown")
 	cmd.Flags().BoolVar(&asHTML, "html", false, "treat input as HTML")
+	cmd.Flags().BoolVar(&asTXT, "txt", false, "treat input as plain text")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "treat input as JSON")
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:0", "listen address for local preview")
 	return cmd
 }

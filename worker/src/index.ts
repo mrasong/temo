@@ -208,7 +208,11 @@ async function handleUpsert(
   if (ttlSec !== -1 && maxTTL !== -1) {
     ttlSec = Math.min(ttlSec, maxTTL);
   }
-  const format = request.headers.get("X-Temo-Format") === "md" ? "md" : "html";
+  const formatHeader = request.headers.get("X-Temo-Format");
+  const format =
+    formatHeader === "md" || formatHeader === "txt" || formatHeader === "json"
+      ? formatHeader
+      : "html";
   const encoding = request.headers.get("X-Temo-Encoding") === "identity" ? "identity" : "gzip";
   const maxViews = Math.max(0, parseInt(request.headers.get("X-Temo-Max-Views") ?? "0", 10) || 0);
   const sandbox = request.headers.get("X-Temo-Sandbox") === "1" ? 1 : 0;
@@ -248,7 +252,7 @@ async function handleUpsert(
     bodyBytes = new Uint8Array(await request.arrayBuffer());
   }
 
-  if (format === "html") {
+  if (format !== "md") {
     rawBytes = null;
   }
   if (bodyBytes.byteLength === 0) {
@@ -421,12 +425,17 @@ async function handleGetPage(
   }
 
   const headers = new Headers(NO_CACHE_HEADERS);
-  headers.set(
-    "Content-Type",
-    rawMode ? "text/plain; charset=utf-8" : "text/html; charset=utf-8"
-  );
-  if (!rawMode && row.sandbox === 1) {
-    headers.set("Content-Security-Policy", "sandbox");
+  if (rawMode || row.format === "txt") {
+    headers.set("Content-Type", "text/plain; charset=utf-8");
+    headers.set("X-Content-Type-Options", "nosniff");
+  } else if (row.format === "json") {
+    headers.set("Content-Type", "application/json; charset=utf-8");
+    headers.set("X-Content-Type-Options", "nosniff");
+  } else {
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    if (row.sandbox === 1) {
+      headers.set("Content-Security-Policy", "sandbox");
+    }
   }
 
   if (request.method === "HEAD") {

@@ -22,6 +22,8 @@ const (
 
 	FormatHTML = "html"
 	FormatMD   = "md"
+	FormatTXT  = "txt"
+	FormatJSON = "json"
 
 	EncodingGzip     = "gzip"
 	EncodingIdentity = "identity"

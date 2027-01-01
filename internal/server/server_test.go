@@ -623,6 +623,61 @@ func TestHTMLIgnoresRawBody(t *testing.T) {
 	}
 }
 
+func TestTXTAndJSONFormats(t *testing.T) {
+	_, _, ts, cli := newTestEnv(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		slug   string
+		format string
+		body   string
+		wantCT string
+	}{
+		{slug: "plain-log", format: protocol.FormatTXT, body: "line1\n# not a heading\n", wantCT: "text/plain; charset=utf-8"},
+		{slug: "api-sample", format: protocol.FormatJSON, body: `{"ok":true}`, wantCT: "application/json; charset=utf-8"},
+	}
+	for _, tc := range cases {
+		created, err := cli.Push(ctx, client.PushOptions{
+			Format:  tc.format,
+			Body:    []byte(tc.body),
+			RawBody: []byte(tc.body),
+			Slug:    tc.slug,
+			TTL:     "1h",
+		})
+		if err != nil {
+			t.Fatalf("Push(%s): %v", tc.format, err)
+		}
+		if created.RawURL != "" {
+			t.Fatalf("%s: expected empty RawURL, got %q", tc.format, created.RawURL)
+		}
+
+		resp, err := http.Get(created.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(got) != tc.body {
+			t.Fatalf("GET %s = %d %q, want 200 %q", tc.slug, resp.StatusCode, string(got), tc.body)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != tc.wantCT {
+			t.Fatalf("%s Content-Type = %q, want %q", tc.slug, ct, tc.wantCT)
+		}
+		if nosniff := resp.Header.Get("X-Content-Type-Options"); nosniff != "nosniff" {
+			t.Fatalf("%s X-Content-Type-Options = %q, want nosniff", tc.slug, nosniff)
+		}
+
+		rawResp, err := http.Get(ts.URL + "/" + tc.slug + ".raw")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawResp.Body.Close()
+		if rawResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("GET %s.raw = %d, want 404", tc.slug, rawResp.StatusCode)
+		}
+	}
+}
+
 func TestHotReloadKeyRing(t *testing.T) {
 	store, err := OpenStore(t.TempDir())
 	if err != nil {

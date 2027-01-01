@@ -2,7 +2,7 @@
 
 [English](./README.md) | 简体中文
 
-**temo**（**te**mporary **me**mo / **de**mo）是一款极简临时 HTML / Markdown 单页发布工具，支持**真正彻底删除**（无历史快照、禁缓存、防收录），一套 CLI 同时对接 **Cloudflare Workers + D1 Free 套餐** 和 **自建 Go Server（SQLite）**。
+**temo**（**te**mporary **me**mo / **de**mo）是一款极简临时 HTML / Markdown / JSON / 纯文本发布工具，支持**真正彻底删除**（无历史快照、禁缓存、防收录），一套 CLI 同时对接 **Cloudflare Workers + D1 Free 套餐** 和 **自建 Go Server（SQLite）**。
 
 ## 架构特点
 
@@ -54,17 +54,21 @@ temo keygen -i ~/.config/temo/temo.key  # 从已有私钥推导 PublicKey 与 Ke
 openssl genpkey -algorithm ED25519 -out temo.pem
 temo keygen --from-pem temo.pem -o ~/.config/temo/temo.key
 
-# 推送文件（自动识别 html / md，返回链接并复制到剪贴板）
+# 推送文件（自动识别 md / html / json；其余任意文本文件默认按 txt）
 temo demo.html
 temo note.md -t 24h                 # 24 小时后自动销毁
+temo data.json                      # 返回 application/json 响应头
+temo app.log                        # 返回 text/plain（.yaml/.yml/.toml/.sh/.jsonc 等同理）
 temo doc.html -t never              # 永不过期（需服务端开启 max_ttl: "never"）
 temo secret.md --burn               # 阅后即焚（防爬虫误触发）
 temo demo.html --slug my-demo       # 自定义短路径（3-32 位 [a-z0-9-]）
 temo untrusted.html --sandbox       # 附带 Content-Security-Policy: sandbox
 
-# 管道输入
+# 管道输入（默认纯文本，可用 --md / --html / --json 显式指定）
+git diff | temo -t 1h
 cat report.md | temo --md -t 1h
 echo "<h1>hello</h1>" | temo --html
+echo '{"ok":true}' | temo --json
 
 # 管理与预览
 temo ls                             # 列出当前用户的存活页面（TTY 下自动着色，遵循 NO_COLOR）
